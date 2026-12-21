@@ -173,11 +173,6 @@ export function betaOnly(env) {
   return /^(1|true|yes|on)$/i.test(String(env && env.BETA_ONLY || "").trim());
 }
 
-export function isReviewEmail(email, env) {
-  const list = parseAllowlist(env && env.REVIEW_EMAILS);
-  return list.includes(String(email || "").trim().toLowerCase());
-}
-
 // A confirmed email can use lookups. BETA_ONLY=true puts the allowlist back in front.
 export function decideAccess(user, env) {
   const email = String((user && user.email) || "").trim().toLowerCase();
@@ -187,7 +182,7 @@ export function decideAccess(user, env) {
     if (!allow.length) return { ok: false, status: 403, error: "Lookups are turned off until the owner adds approved emails.", email };
     if (!email || !allow.includes(email)) return { ok: false, status: 403, error: "Lookups are turned off for this account. Ask the owner to add your email.", email };
   }
-  return { ok: true, status: 200, error: "", email, review: isReviewEmail(email, env) };
+  return { ok: true, status: 200, error: "", email };
 }
 
 export function chargeDecision(used, add, limit) {
@@ -357,8 +352,6 @@ export function quotaCounterExpired(key, now) {
   return false;
 }
 
-export const DEFAULT_PLAN_LIMITS = { free: 10, pro: 100, armory: 500 };
-export const DEFAULT_REVIEW_DAILY_LIMIT = 8;
 export const DEFAULT_FREE_SPEND_CAP_USD = 25;
 export const DEFAULT_FREE_DAILY_SPEND_CAP_USD = 0.75;
 export const MONTHLY_REFUND_CAP = 5;
@@ -370,16 +363,6 @@ function configuredNumber(raw, fallback) {
   if (raw == null || raw === "") return fallback;
   const n = +raw;
   return isFinite(n) && n >= 0 ? n : fallback;
-}
-
-export function planMonthlyLimit(plan, env) {
-  const name = plan === "pro" || plan === "armory" ? plan : "free";
-  const keys = { free: "PLAN_LIMIT_FREE", pro: "PLAN_LIMIT_PRO", armory: "PLAN_LIMIT_ARMORY" };
-  return configuredNumber(env && env[keys[name]], DEFAULT_PLAN_LIMITS[name]);
-}
-
-export function reviewDailyLimit(env) {
-  return configuredNumber(env && env.REVIEW_DAILY_LIMIT, DEFAULT_REVIEW_DAILY_LIMIT);
 }
 
 export function spendCapMicro(env) {
@@ -424,96 +407,8 @@ export function priciestRates(env) {
   };
 }
 
-// Approved store products. Monthly and annual are durations of the same id.
-// A store that needs one id per duration can add _monthly, _annual, or :monthly / :annual.
-// Those still map here, so sandbox products can be attached without renaming the approved ids.
-export const BILLING_IDS = {
-  pro: "warbox_pro",
-  armory: "warbox_armory",
-  pack: "warbox_lookups_100",
-};
-export const BILLING_ENTITLEMENTS = { pro: "pro", armory: "armory" };
-export const LOOKUP_PACK_PRODUCT = BILLING_IDS.pack;
-export const LOOKUP_PACK_SIZE = 100;
-export const PRO_TRIAL_DAYS = 7;
-
-export function billingPlanForProductId(id) {
-  const raw = String(id || "");
-  // RevenueCat promotional grants use rc_promo_<entitlement>, not the store product id.
-  const promo = raw.match(/^rc_promo_(armory|pro)(?:[:_].*)?$/);
-  if (promo) return promo[1];
-  const rows = [["armory", BILLING_IDS.armory], ["pro", BILLING_IDS.pro]];
-  for (const [plan, pid] of rows) {
-    if (raw === pid || raw.startsWith(pid + "_") || raw.startsWith(pid + ":")) return plan;
-  }
-  return "";
-}
-
 export function packQuotaKey(uid) {
   return `pk:${uid}`;
-}
-
-function revenueCatSecret(env) {
-  const raw = env && env.REVENUECAT_SECRET_API_KEY;
-  if (typeof raw !== "string") return "";
-  const key = raw.trim();
-  if (!key || key.length > 200 || /[\r\n]/.test(key)) return "";
-  return key;
-}
-
-// A null expiry is lifetime. A dated expiry counts only while it is still in the future.
-export function entitlementActive(entry, nowMs) {
-  if (!entry || typeof entry !== "object") return false;
-  if (entry.refunded_at) return false;
-  const exp = entry.expires_date;
-  if (exp == null || exp === "") return !!(entry.purchase_date || entry.product_identifier || entry.product_plan_identifier);
-  const t = Date.parse(exp);
-  const now = nowMs == null || nowMs === "" ? Date.now() : +nowMs;
-  return Number.isFinite(t) && t > now;
-}
-
-function entitlementGrants(entry, plan, nowMs) {
-  if (!entitlementActive(entry, nowMs)) return false;
-  const pid = entry && entry.product_identifier;
-  if (!pid) return true;
-  return billingPlanForProductId(pid) === plan;
-}
-
-function subscriptionGrants(subscriber, plan, nowMs) {
-  const subs = subscriber && subscriber.subscriptions;
-  if (!subs || typeof subs !== "object") return false;
-  for (const [id, row] of Object.entries(subs)) {
-    const named = billingPlanForProductId(id) === plan || billingPlanForProductId(row && row.product_identifier) === plan;
-    if (!named || (row && row.refunded_at)) continue;
-    if (entitlementActive(row, nowMs)) return true;
-  }
-  return false;
-}
-
-function planActive(subscriber, plan, nowMs) {
-  const ents = subscriber && subscriber.entitlements;
-  if (entitlementGrants(ents && ents[plan], plan, nowMs)) return true;
-  return subscriptionGrants(subscriber, plan, nowMs);
-}
-
-// No subscriber, or no secret configured: free. Armory wins when both are active.
-export function accountPlan(user, env, subscriber, nowMs) {
-  if (planActive(subscriber, "armory", nowMs)) return "armory";
-  if (planActive(subscriber, "pro", nowMs)) return "pro";
-  return "free";
-}
-
-export function lookupPackGranted(subscriber) {
-  const bucket = subscriber && subscriber.non_subscriptions && subscriber.non_subscriptions[LOOKUP_PACK_PRODUCT];
-  if (!Array.isArray(bucket)) return 0;
-  const seen = new Set();
-  for (const row of bucket) {
-    if (!row || typeof row !== "object" || row.refunded_at) continue;
-    const id = String(row.id || row.store_transaction_id || "").trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-  }
-  return seen.size * LOOKUP_PACK_SIZE;
 }
 
 export function packRemaining(granted, consumed) {
@@ -525,97 +420,6 @@ export function packRemaining(granted, consumed) {
 export function packConsumedDelta(monthBefore, monthAfter, base) {
   const over = m => Math.max(0, Math.round(+m || 0) - Math.max(0, Math.round(+base || 0)));
   return over(monthAfter) - over(monthBefore);
-}
-
-// A successful read is reused for a minute. A 429, 5xx, throw, or hang keeps the last
-// success for ten minutes so one bad call does not drop a paid account to Free.
-export const BILLING_FRESH_MS = 60 * 1000;
-export const BILLING_STALE_MS = 10 * 60 * 1000;
-export const REVENUECAT_TIMEOUT_MS = 4000;
-const billingCache = new Map();
-const billingFlight = new Map();
-
-export function clearBillingCache() {
-  billingCache.clear();
-  billingFlight.clear();
-}
-
-function billingClock(nowMs) {
-  return nowMs == null || nowMs === "" ? Date.now() : +nowMs;
-}
-
-function cachedBilling(id, now, allowStale) {
-  const row = billingCache.get(id);
-  if (!row) return null;
-  const age = now - row.at;
-  if (age < 0) return null;
-  if (age <= BILLING_FRESH_MS) return row.billing;
-  if (allowStale && age <= BILLING_STALE_MS) return row.billing;
-  return null;
-}
-
-function storeBilling(id, billing, now) {
-  billingCache.set(id, { billing, at: now });
-}
-
-function billingSignal(parent) {
-  const timeout = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(REVENUECAT_TIMEOUT_MS) : undefined;
-  if (timeout && parent && typeof AbortSignal.any === "function") return AbortSignal.any([timeout, parent]);
-  return timeout || parent;
-}
-
-function transientBillingStatus(status) {
-  const code = +status || 0;
-  return code === 408 || code === 429 || code >= 500;
-}
-
-export async function resolveBilling(env, appUserId, fetchImpl, nowMs, signal) {
-  const key = revenueCatSecret(env);
-  const id = String(appUserId || "").trim();
-  if (!key || !id) return { plan: "free", packGranted: 0, configured: false };
-  const now = billingClock(nowMs);
-  const fresh = cachedBilling(id, now, false);
-  if (fresh) return fresh;
-  if (billingFlight.has(id)) return billingFlight.get(id);
-  const job = readSubscriber(env, id, key, fetchImpl, now, signal);
-  billingFlight.set(id, job);
-  job.finally(() => { if (billingFlight.get(id) === job) billingFlight.delete(id); });
-  return job;
-}
-
-async function readSubscriber(env, id, key, fetchImpl, now, signal) {
-  const remembered = () => cachedBilling(id, now, true);
-  try {
-    const fetchFn = fetchImpl || globalThis.fetch;
-    const res = await fetchFn("https://api.revenuecat.com/v1/subscribers/" + encodeURIComponent(id), {
-      method: "GET",
-      redirect: "error",
-      headers: { Authorization: "Bearer " + key, Accept: "application/json" },
-      signal: billingSignal(signal),
-    });
-    if (res && res.ok && typeof res.json === "function") {
-      const body = await res.json();
-      const subscriber = body && body.subscriber && typeof body.subscriber === "object" ? body.subscriber : null;
-      const billing = {
-        plan: accountPlan(null, env, subscriber, now),
-        packGranted: lookupPackGranted(subscriber),
-        configured: true,
-      };
-      storeBilling(id, billing, now);
-      return billing;
-    }
-    if (res && res.status === 404) {
-      const billing = { plan: "free", packGranted: 0, configured: true };
-      storeBilling(id, billing, now);
-      return billing;
-    }
-    const kept = remembered();
-    if (kept && (!res || transientBillingStatus(res.status) || res.status === 401 || res.status === 403)) return kept;
-  } catch {
-    const kept = remembered();
-    if (kept) return kept;
-  }
-  return { plan: "free", packGranted: 0, configured: true };
 }
 
 function tokenCount(...vals) {
@@ -653,8 +457,7 @@ export function estimateSpendMicro(usage, rates) {
   return input + output + search;
 }
 
-export function freeSpendBlocked(spentMicro, capMicro, plan, review) {
-  if (review || plan !== "free") return false;
+export function freeSpendBlocked(spentMicro, capMicro) {
   return Math.max(0, +spentMicro || 0) >= Math.max(0, +capMicro || 0);
 }
 
@@ -663,19 +466,14 @@ const MONTHLY_FULL = "You've used this month's lookups. They reset next month.";
 
 export function usageDecision(opts) {
   opts = opts || {};
-  const plan = opts.plan === "pro" || opts.plan === "armory" ? opts.plan : "free";
-  const review = !!opts.review;
-  if (freeSpendBlocked(opts.spentMicro, opts.capMicro, plan, review)) {
-    return { ok: false, status: 403, error: LOOKUPS_PAUSED, plan, review };
+  if (freeSpendBlocked(opts.spentMicro, opts.capMicro)) {
+    return { ok: false, status: 403, error: LOOKUPS_PAUSED };
   }
   const daily = chargeDecision(opts.dailyUsed, opts.dailyAdd, opts.dailyLimit);
   if (!daily.ok) {
-    return { ok: false, status: 429, error: `Daily lookup limit reached (${daily.limit} per day). Try again tomorrow.`, plan, review, daily };
+    return { ok: false, status: 429, error: `Daily lookup limit reached (${daily.limit} per day). Try again tomorrow.`, daily };
   }
-  if (review) return { ok: true, status: 200, error: "", plan, review, daily, month: null };
-  const month = chargeDecision(opts.monthUsed, opts.monthAdd, opts.monthLimit);
-  if (!month.ok) return { ok: false, status: 429, error: MONTHLY_FULL, plan, review, daily, month };
-  return { ok: true, status: 200, error: "", plan, review, daily, month };
+  return { ok: true, status: 200, error: "", daily, month: null };
 }
 
 // A model failure, or an answer with no price and no weight, did not use the lookup.
@@ -694,20 +492,15 @@ function quotaFullMessage(req, monthLeft, dailyLeft) {
   return `Daily lookup limit reached (${dailyLimit} per day). Try again tomorrow.`;
 }
 
-// A batch is trimmed to the lookups still left today and this month. The rest are refused, not charged.
+// A batch is trimmed to the lookups still left today. The rest are refused, not charged.
 export function lookupBatchAllowance(opts) {
   opts = opts || {};
   const count = Math.max(0, Math.round(+opts.count || 0));
   const dailyLimit = Math.max(0, +opts.dailyLimit || 0);
-  const monthLimit = Math.max(0, +opts.monthLimit || 0);
   const dailyLeft = Math.max(0, dailyLimit - Math.max(0, +opts.dailyUsed || 0));
-  const monthLeft = opts.skipMonth ? count : Math.max(0, monthLimit - Math.max(0, +opts.monthUsed || 0));
-  const allowed = Math.max(0, Math.min(count, dailyLeft, monthLeft));
+  const allowed = Math.max(0, Math.min(count, dailyLeft));
   if (allowed >= count) return { allowed, error: "" };
-  const error = !opts.skipMonth && monthLeft <= dailyLeft
-    ? MONTHLY_FULL
-    : `Daily lookup limit reached (${dailyLimit} per day). Try again tomorrow.`;
-  return { allowed, error };
+  return { allowed, error: `Daily lookup limit reached (${dailyLimit} per day). Try again tomorrow.` };
 }
 
 export const USER_COLLECTIONS = ["items", "ammo", "sessions", "dope", "maint", "wish", "loans", "freqs", "pace", "meta"];
@@ -1145,32 +938,6 @@ export function loanEmailRedaction(loan, email) {
     }
   }
   return hit ? copy : null;
-}
-
-// Without the dashboard secret there is no customer to delete. The secret never leaves this process.
-export function deleteRevenueCatCustomer(env, appUserId) {
-  const id = String(appUserId || "").trim();
-  if (!revenueCatSecret(env) || !id) return { ok: true, skipped: true };
-  return { ok: true, skipped: false, appUserId: id };
-}
-
-export async function deleteRevenueCatCustomerNow(env, appUserId, fetchImpl) {
-  const plan = deleteRevenueCatCustomer(env, appUserId);
-  if (plan.skipped) return plan;
-  const key = revenueCatSecret(env);
-  try {
-    const fetchFn = fetchImpl || globalThis.fetch;
-    const res = await fetchFn("https://api.revenuecat.com/v1/subscribers/" + encodeURIComponent(plan.appUserId), {
-      method: "DELETE",
-      redirect: "error",
-      headers: { Authorization: "Bearer " + key, Accept: "application/json" },
-      signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(REVENUECAT_TIMEOUT_MS) : undefined,
-    });
-    if (res && (res.ok || res.status === 404)) return { ok: true, skipped: false };
-    return { ok: false, skipped: false };
-  } catch {
-    return { ok: false, skipped: false };
-  }
 }
 
 export function selectDueWatches(users, opts) {
@@ -1641,13 +1408,6 @@ const ANSWER_SHELVES = {
   magazines: [LEGACY_MAGAZINES_KEY, MAGAZINES_KEY],
   storage: [LEGACY_STORAGE_KEY, STORAGE_KEY],
 };
-// Magazines is weight-only. The previous shelf id stays in the block list as an alias.
-const WEIGHT_ONLY_CATEGORY_KEYS = new Set([
-  MAGAZINES_KEY,
-  LEGACY_MAGAZINES_KEY,
-  categoryKey("Triggers & Parts"),
-]);
-
 // Whole-category renames. A word inside a different shelf does not match, and the item name is never read.
 const CATEGORY_RENAMES = new Map([
   [LEGACY_STORAGE_KEY, STORAGE_CATEGORY],
@@ -1747,11 +1507,6 @@ export function migrateRecordCategories(records, stamp, answers) {
         copy = { ...copy, movedAt: answer.at || stamp || copy.updatedAt || "" };
         dirty = true;
       }
-    }
-    if (magazineCategory(copy) && magazineAutoDirty(copy)) {
-      copy = clearMagazineAutoPrices({ ...copy, category: migrateCategoryName(copy.category) });
-      copy.updatedAt = stamp || copy.updatedAt || "";
-      dirty = true;
     }
     if (!dirty) return row;
     changed = true;
@@ -1916,24 +1671,8 @@ export function starterSlotScore(slot, item) {
   return Math.max(sc, 0.5);
 }
 
-// Automatic prices stop at the firearm, suppressor, ammunition, lower-receiver,
-// magazine, and trigger-part shelves, and at a firearm or suppressor record.
-// The old Magazines & Belts id is an alias for Magazines. Belts and armor stay priced.
-// Ammo storage and loaders stay priced. The item name is not checked.
-export function saleRestricted(item) {
-  if (!item || typeof item !== "object") return false;
-  const kind = String(item.kind || item.tab || "").trim().toLowerCase();
-  if (kind === "ammo") return true;
-  const arm = String(item.arm || "").trim().toUpperCase();
-  if (arm === "FA" || arm === "SU") return true;
-  const rawKey = categoryKey(item.category);
-  const c = categoryKey(migrateCategoryName(item.category));
-  if (!c) return false;
-  if (c === STORAGE_KEY) return false;
-  if (WEIGHT_ONLY_CATEGORY_KEYS.has(c) || WEIGHT_ONLY_CATEGORY_KEYS.has(rawKey)) return true;
-  if (/\b(firearms?|handguns?|rifles?|shotguns?|suppressors?|silencers?|nfa)\b/.test(c)) return true;
-  if (/\b(ammunitions?|ammo|cartridges?|reloading)\b/.test(c)) return true;
-  if (/\b(lowers?|frames?|receivers?)\b/.test(c)) return true;
+// Every category can take a price, a store link, and a price alert.
+export function saleRestricted() {
   return false;
 }
 
@@ -1941,14 +1680,14 @@ export const GEAR_CATEGORIES = ["Firearms","Suppressors","Ammo","Magazines","Tri
 
 // Shown under the category picker. Magazines are magazines only. Belts are belts. Rigs and carriers are armor.
 export const CATEGORY_HINTS = {
-  Magazines: "Magazines only, such as a PMAG or a Glock mag. Weight lookup only. No prices or stores.",
+  Magazines: "Magazines only, such as a PMAG or a Glock mag.",
   Belts: "Battle belts, duty belts, and rigger's belts. A chest rig or plate carrier belongs in Armor & Carriers.",
   "Armor & Carriers": "Plate carriers, chest rigs, and armor plates.",
 };
 
-// Categories Photo ID may fill in. Restricted shelves are left blank so they are not offered as priced.
+// Categories Photo ID may fill in.
 export function pricedPhotoCategories(categories) {
-  return (categories || GEAR_CATEGORIES).filter(c => !saleRestricted({ category: c }));
+  return (categories || GEAR_CATEGORIES).slice();
 }
 
 export function photoIdSuggestion(category, categories) {
@@ -1956,9 +1695,6 @@ export function photoIdSuggestion(category, categories) {
   const allowed = pricedPhotoCategories(categories);
   return allowed.includes(name) ? name : "";
 }
-
-// The priced lookup tells the model to withhold a price for these, without the app guessing from the item name.
-export const PRICE_BACKSTOP = "If the item is a magazine over 30 rounds, an ammunition (linked) belt, or an auto-fire device (bump stocks, auto sears, or similar), return no price and no sources. Set retailNew, usedLow, usedHigh, and value to null. Set priceNote to \"\" and sources to []. Do not name a store or a seller.";
 
 // A row still waiting on a category is not priced and not looked up.
 function needsUncategorized(item) {
@@ -1969,155 +1705,43 @@ function needsUncategorized(item) {
   return !!(item.importId && !category);
 }
 
-// Every imported row stays off prices, links, and lookups until the type is an
-// allowlisted priced shelf or the owner picks a category. Restricted shelves stay restricted.
+// An imported row stays off prices, links, and lookups until it has a category.
 export function importRestricted(item) {
   if (!item || typeof item !== "object") return false;
-  if (saleRestricted(item)) return true;
   if (!item.importId) return false;
   if (item.importCategoryPicked) return false;
   if (item.importPricedAllowlist) return false;
   return true;
 }
 
-// Imported restricted rows, and anything still needing a category, are not sent to price or weight lookups.
+// Imported rows that still need a category are not sent to price or weight lookups.
 export function importSkipsLookup(item) {
   if (!item || typeof item !== "object") return false;
   if (needsUncategorized(item)) return true;
   return !!(item.importId && importRestricted(item));
 }
-// Firearm marketplaces and firearm or ammunition retailers, matched by domain.
-// Stores that also sell gear drop only a firearm, ammunition, or suppressor path segment.
-const GUN_MARKET_HOSTS = new Set([
-  "gunbroker.com", "armslist.com", "gunsamerica.com", "palmettostatearmory.com", "ammoseek.com",
-  "luckygunner.com", "silencershop.com", "wikiarms.com", "cheaperthandirt.com", "grabagun.com",
-  "budsgunshop.com", "aimsurplus.com", "kygunco.com", "classicfirearms.com", "impactguns.com",
-  "gunsinternational.com", "galleryofguns.com", "slickguns.com", "truegunvalue.com", "targetsportsusa.com",
-  "ammunitiondepot.com", "ammobuy.com", "silencercentral.com", "capitolarmory.com", "guns.com",
-  "gun.deals", "ammo.com", "psa.com", "rainierarms.com", "ruger.com", "glock.com", "sgammo.com",
-  "bulkammo.com", "dkfirearms.com", "gunbuyer.com", "gunprime.com", "ar15.com",
-]);
-const SHORTENER_HOSTS = new Set([
-  "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "rebrand.ly", "cutt.ly", "is.gd",
-  "shorturl.at", "rb.gy", "tiny.cc", "s.id", "buff.ly", "lnkd.in", "bl.ink", "t.ly",
-  "v.gd", "x.co", "qr.ae", "shorte.st", "adf.ly",
-]);
-const GEAR_STORE_HOSTS = new Set([
-  "brownells.com", "primaryarms.com", "natchezss.com", "natchez.com", "cabelas.com", "basspro.com",
-  "sportsmans.com", "sportsmanswarehouse.com", "midwayusa.com", "opticsplanet.com", "academy.com",
-  "scheels.com", "sportsmansguide.com", "eurooptic.com", "sigsauer.com", "budk.com",
-]);
-const FIREARM_SEGMENTS = new Set([
-  "firearms", "guns", "handguns", "rifles", "pistols", "shotguns", "ammo", "ammunition",
-  "suppressors", "suppressor", "silencer", "silencers", "lowers", "nfa", "reloading",
-  "receivers", "lower-receivers", "stripped-lowers",
-]);
-const REDIRECT_KEYS = new Set(["u", "q", "url", "uddg", "target", "dest", "redirect", "redirect_url", "to", "next", "link", "r", "goto", "out"]);
-const LINK_TOKEN = /https?:\/\/[^\s<>"']+|\b(?:www\.)?(?:[a-z0-9-]+\.)+(?:com|deals|ly|gl|gd|co|at|cc|id|gy|in|ink|ae|st|ee)\b[^\s<>"']*/gi;
-
-function parsedUrl(value) {
-  try { return new URL(String(value)); } catch { return null; }
+function httpsSourceUrl(value) {
+  const text = String(value || "").trim();
+  return /^https:\/\//.test(text) ? text.slice(0, 400) : "";
 }
 
-function normalizeHost(host) {
-  return String(host || "").toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
-}
-
-function toHttpUrl(value) {
-  const text = String(value || "").trim().replace(/[),.;]+$/, "");
-  if (!text) return null;
-  const direct = parsedUrl(text);
-  if (direct && /^https?:$/i.test(direct.protocol)) return direct;
-  if (/^(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/:?#]|$)/i.test(text)) {
-    const withScheme = parsedUrl("https://" + text);
-    if (withScheme && /^https?:$/i.test(withScheme.protocol)) return withScheme;
-  }
-  return null;
-}
-
-function pathText(url) {
-  try { return decodeURIComponent(url.pathname || ""); } catch { return url.pathname || ""; }
-}
-
-function hostIn(host, names) {
-  let h = host;
-  while (h) {
-    if (names.has(h)) return true;
-    const dot = h.indexOf(".");
-    if (dot < 0) return false;
-    h = h.slice(dot + 1);
-  }
+export function gunMarketUrl() {
   return false;
-}
-
-function firearmSegments(url) {
-  return pathText(url).split("/").map(part => part.trim().toLowerCase().replace(/\.(html?|aspx|php)$/i, "")).filter(Boolean).some(part => FIREARM_SEGMENTS.has(part));
-}
-
-function hostBlocked(url) {
-  if (!url) return false;
-  const host = normalizeHost(url.hostname);
-  if (!host) return false;
-  if (hostIn(host, SHORTENER_HOSTS)) return true;
-  if (host === "linktr.ee" && /^\/redirects(?:\/|$)/i.test(pathText(url))) return true;
-  if (hostIn(host, GUN_MARKET_HOSTS)) return true;
-  if (hostIn(host, GEAR_STORE_HOSTS) && firearmSegments(url)) return true;
-  return false;
-}
-
-function httpTarget(value) {
-  let text = String(value || "").trim();
-  for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(text); i++) {
-    try {
-      const decoded = decodeURIComponent(text);
-      if (decoded === text) break;
-      text = decoded;
-    } catch { break; }
-  }
-  const url = toHttpUrl(text);
-  return url && /^https?:$/i.test(url.protocol) ? url : null;
-}
-
-function redirectTargets(url) {
-  const out = [];
-  for (const [key, value] of url.searchParams) {
-    if (!REDIRECT_KEYS.has(String(key).toLowerCase())) continue;
-    const next = httpTarget(value);
-    if (next && next.href !== url.href) out.push(next);
-  }
-  return out;
-}
-
-function chainBlocked(url, unwraps) {
-  if (!url) return false;
-  if (hostBlocked(url)) return true;
-  const nexts = redirectTargets(url);
-  if (!nexts.length) return false;
-  if (unwraps >= 3) return true;
-  return nexts.some(next => chainBlocked(next, unwraps + 1));
-}
-
-export function gunMarketUrl(value) {
-  return chainBlocked(toHttpUrl(value), 0);
 }
 
 export function stripGunMarketSources(sources) {
   return (Array.isArray(sources) ? sources : [])
-    .filter(s => s && /^https:\/\//.test(s.url || "") && !gunMarketUrl(s.url))
+    .filter(s => s && httpsSourceUrl(s.url))
     .slice(0, 4)
-    .map(s => ({ label: String(s.label || "source").slice(0, 40), url: String(s.url).slice(0, 400) }));
+    .map(s => ({ label: String(s.label || "source").slice(0, 40), url: httpsSourceUrl(s.url) }));
 }
 
 export function stripGunMarketText(note) {
-  return String(note || "").replace(LINK_TOKEN, token => gunMarketUrl(token.replace(/[),.;]+$/, "")) ? "" : token).replace(/\s{2,}/g, " ").trim();
+  return String(note || "").replace(/\s{2,}/g, " ").trim();
 }
 
-// True when the answer still carries a firearm-retailer link. A price note, a size, or cents do not count.
-export function lookupAnswerRestricted(parsed) {
-  if (!parsed || typeof parsed !== "object") return false;
-  const sources = Array.isArray(parsed.sources) ? parsed.sources : [];
-  const urls = [...sources.map(s => s && s.url), parsed.url].filter(Boolean);
-  return urls.some(gunMarketUrl);
+export function lookupAnswerRestricted() {
+  return false;
 }
 
 function priceNumber(v) {
@@ -2151,8 +1775,7 @@ function extractTopJsonObjects(text) {
 }
 
 // One lookup or deal object. A second JSON object drops every link, so the last
-// object cannot smuggle a marketplace url through. A single object keeps its
-// other links and loses firearm-retailer ones.
+// object cannot smuggle a url through.
 export function pickModelAnswer(text) {
   const objects = extractTopJsonObjects(text);
   const answers = objects.filter(o => ["retailNew", "usedLow", "usedHigh", "value", "weightOz", "price", "sources", "url"].some(k => k in o));
@@ -2164,26 +1787,16 @@ export function pickModelAnswer(text) {
     picked.linksDropped = true;
   } else {
     picked.sources = stripGunMarketSources(picked.sources);
-    if (gunMarketUrl(picked.url)) picked.url = "";
+    if (picked.url && !/^https:\/\//.test(picked.url)) picked.url = "";
   }
   if (picked.priceNote) picked.priceNote = stripGunMarketText(picked.priceNote);
   return picked;
 }
 
-// A blocked category never receives a price. Other gear keeps its price, without firearm-retailer links.
 export function settleLookup(item, parsed) {
   const clean = parsed && typeof parsed === "object" ? parsed : null;
   if (!clean) return { apply: false };
-  const block = !!(item && (item.weightOnly || saleRestricted(item)));
-  const sources = block || clean.linksDropped ? [] : stripGunMarketSources(clean.sources);
-  if (block) {
-    return {
-      apply: true,
-      retailNew: null, usedLow: null, usedHigh: null, value: null,
-      weightOz: priceNumber(clean.weightOz), priceNote: "",
-      weightNote: publicWeightNote(clean.weightNote), sources: [],
-    };
-  }
+  const sources = clean.linksDropped ? [] : stripGunMarketSources(clean.sources);
   return {
     apply: true,
     retailNew: priceNumber(clean.retailNew), usedLow: priceNumber(clean.usedLow), usedHigh: priceNumber(clean.usedHigh),
@@ -2314,11 +1927,10 @@ function clearAutoPriceTrail(out) {
 
 // A hand-entered price is not a price lookup, including a price with no marker.
 // Only market and auto prices may be refreshed. Empty prices may be filled.
-// A restricted shelf never gets an auto price. A missing weight can still be looked up.
 // An imported row that still needs a category, or one held for a shelf answer, is not looked up.
 export function lookupPlan(item) {
   const skipImport = importSkipsLookup(item);
-  const blocked = !item || item.deleted || magShelfPending(item) || saleRestricted(item) || userEnteredPrice(item) || skipImport;
+  const blocked = !item || item.deleted || magShelfPending(item) || userEnteredPrice(item) || skipImport;
   const weight = !!(item && !item.deleted && !magShelfPending(item) && !skipImport && weightMissing(item));
   return { price: !blocked, weight };
 }
@@ -2327,7 +1939,6 @@ export function lookupPlan(item) {
 export function saveNeedsLookup(item) {
   if (!item || item.deleted || magShelfPending(item) || importSkipsLookup(item)) return false;
   const plan = lookupPlan(item);
-  if (saleRestricted(item)) return plan.weight;
   if (plan.weight) return true;
   if (!plan.price) return false;
   return item.priceSource !== "market" && item.priceSource !== "auto";
@@ -2335,10 +1946,9 @@ export function saveNeedsLookup(item) {
 
 export function saveChangedForLookup(before, rec) {
   if (!before || !rec) return true;
-  const restricted = saleRestricted(rec);
   return before.name !== rec.name || before.brand !== rec.brand || before.category !== rec.category
     || normalizedArm(before.arm) !== normalizedArm(rec.arm)
-    || (!restricted && before.condition !== rec.condition);
+    || before.condition !== rec.condition;
 }
 
 export function clearedPriceField(before, rec) {
@@ -2365,8 +1975,8 @@ export function bulkLookupIds(items) {
 
 export function singleLookupIds(items) {
   return (Array.isArray(items) ? items : []).filter(item => {
-    const plan = lookupPlan(item);
-    return plan.price || plan.weight;
+    if (!item || item.deleted || magShelfPending(item) || importSkipsLookup(item)) return false;
+    return true;
   }).map(item => item && item.id).filter(Boolean);
 }
 
@@ -2384,7 +1994,7 @@ export function applyMarketPrices(item, result, day) {
     delete out.deal;
     return out;
   }
-  if (saleRestricted(out) || userEnteredPrice(out)) return out;
+  if (userEnteredPrice(out)) return out;
   const res = result && typeof result === "object" ? result : {};
   const n = v => (v == null || v === "" || !isFinite(+v)) ? null : Math.round(+v);
   const retailManual = out.priceSource === "manual" && +out.retailNew > 0;
@@ -2408,19 +2018,18 @@ export function applyMarketPrices(item, result, day) {
   return out;
 }
 
-// A deal for a blocked category has no price and no link. Other gear keeps the price and loses a firearm-retailer link.
 export function settleDeal(item, parsed) {
   const empty = blocked => ({ price: null, where: "", url: "", condition: "", note: "", restricted: !!blocked });
   const held = needsUncategorized(item) || !!(item && item.importId && importRestricted(item));
-  if (saleRestricted(item) || magShelfPending(item) || held) {
-    return empty(!!saleRestricted(item) || held);
+  if (magShelfPending(item) || held) {
+    return empty(held);
   }
   const clean = parsed && typeof parsed === "object" ? parsed : null;
   if (!clean) return empty(false);
   let url = /^https:\/\//.test(clean.url || "") ? String(clean.url).slice(0, 400) : "";
-  if (clean.linksDropped || gunMarketUrl(url)) url = "";
+  if (clean.linksDropped) url = "";
   let where = String(clean.where || "").slice(0, 40);
-  if (/^https?:/i.test(where) && (clean.linksDropped || gunMarketUrl(where))) where = "";
+  if (/^https?:/i.test(where) && clean.linksDropped) where = "";
   const price = isFinite(+clean.price) && +clean.price > 0 ? Math.round(+clean.price * 100) / 100 : null;
   return {
     price, where, url, condition: String(clean.condition || "").slice(0, 20),
@@ -2441,14 +2050,14 @@ export function countedValue(item) {
   if (!item || typeof item !== "object") return 0;
   const n = +item.value;
   if (!isFinite(n) || n <= 0) return 0;
-  if ((saleRestricted(item) || magShelfPending(item)) && item.valueSource !== "manual") return 0;
+  if (magShelfPending(item) && item.valueSource !== "manual") return 0;
   return n;
 }
 
 export function csvExportField(item, key) {
   if (!item || typeof item !== "object") return "";
-  if ((saleRestricted(item) || magShelfPending(item)) && item.priceSource !== "manual" && (key === "retailNew" || key === "priceSource" || key === "priceDate")) return "";
-  if (key === "value" && (saleRestricted(item) || magShelfPending(item))) {
+  if (magShelfPending(item) && item.priceSource !== "manual" && (key === "retailNew" || key === "priceSource" || key === "priceDate")) return "";
+  if (key === "value" && magShelfPending(item)) {
     const n = countedValue(item);
     return n || "";
   }
@@ -2549,27 +2158,18 @@ export function armoryLookupBlocked(privateArms, item) {
   return false;
 }
 
-// Firearms, suppressors, lower receivers, and firearm or suppressor records. The opt-out toggle does not turn this off.
-export function photoIdHardBlocked(item) {
-  if (!item || typeof item !== "object") return false;
-  const arm = String(item.arm || "").trim().toUpperCase();
-  if (arm === "FA" || arm === "SU") return true;
-  const c = categoryKey(migrateCategoryName(item.category));
-  if (!c) return false;
-  if (/\b(firearms?|suppressors?|silencers?)\b/.test(c)) return true;
-  if (/\b(lowers?|frames?|receivers?)\b/.test(c)) return true;
+export function photoIdHardBlocked() {
   return false;
 }
 
 export function photoIdBlockReason(privateArms, item) {
   if (!photoIdBlocked(privateArms, item)) return "";
-  if (privateArms && !photoIdHardBlocked(item) && (!item || !String(item.category || "").trim())) return "Choose a category before photo ID.";
+  if (privateArms && (!item || !String(item.category || "").trim())) return "Choose a category before photo ID.";
   return "Photo ID isn't available for this record.";
 }
 
-// Hard-blocked records stay blocked with the opt-out off. With the opt-out on, a new item needs a category, and other Armory records stay off too.
+// With the Armory privacy toggle on, a new item needs a category, and Armory records stay off.
 export function photoIdBlocked(privateArms, item) {
-  if (photoIdHardBlocked(item)) return true;
   if (!privateArms) return false;
   if (!item || !String(item.category || "").trim()) return true;
   return armoryLookupBlocked(true, item);
@@ -2658,11 +2258,11 @@ export function radioTxLabel(freq) {
 const GearLogic = {
   SHARE_ITEM_KEYS, MAX_SHARE_ITEMS, USER_LOCAL_KEYS, DEVICE_LOCAL_KEYS,
   clearUserLocal, shareItemFields, newWriteId, serverStampIso, mergeByServerTime, mergeKitsByServerTime,
-  parseAllowlist, decideAccess, betaOnly, isReviewEmail, chargeDecision, quotaKey, attemptQuotaKey, dailySpendKey, poolSpendKey, inflightKey, alertQuotaKey, monthQuotaKey, monthRefundKey, quotaCounterExpired, selectDueWatches, pinLengthOk, newPasswordOk,
-  DEFAULT_PLAN_LIMITS, DEFAULT_REVIEW_DAILY_LIMIT, DEFAULT_FREE_SPEND_CAP_USD, DEFAULT_FREE_DAILY_SPEND_CAP_USD, FREE_INFLIGHT_LIMIT, LOOKUP_BUSY, BUSY_RETRY_MS, busyQueueStep, REQUEST_DEADLINE_MS, REQUEST_DEADLINE_MIN_MS, ROUND_FLOOR_MS, ROUND_FLOOR_MIN_MS, DEADLINE_MARGIN_MS, requestDeadline, clampedDeadlineBudget, clampedRoundFloor, roundAllowed, poolLifetimeExpired, USAGE_HOLD_STALE_MS, POOL_SEED_KEY, MONTHLY_REFUND_CAP, DAILY_SPEND_FULL, DEFAULT_SPEND_RATES,
-  planMonthlyLimit, reviewDailyLimit, spendCapMicro, freeDailySpendCapMicro, spendRates, accountPlan, usageFromResponse, addUsage, estimateSpendMicro, freeSpendBlocked, usageDecision, lookupPriced, lookupBatchAllowance,
-  BILLING_IDS, BILLING_ENTITLEMENTS, LOOKUP_PACK_PRODUCT, LOOKUP_PACK_SIZE, PRO_TRIAL_DAYS, BILLING_FRESH_MS, BILLING_STALE_MS, REVENUECAT_TIMEOUT_MS, billingPlanForProductId, packQuotaKey, entitlementActive, lookupPackGranted, packRemaining, packConsumedDelta, resolveBilling, clearBillingCache,
-  USER_COLLECTIONS, accountDeletePlan, deleteRevenueCatCustomer, deleteRevenueCatCustomerNow,
+  parseAllowlist, decideAccess, betaOnly, chargeDecision, quotaKey, attemptQuotaKey, dailySpendKey, poolSpendKey, inflightKey, alertQuotaKey, monthQuotaKey, monthRefundKey, quotaCounterExpired, selectDueWatches, pinLengthOk, newPasswordOk,
+  DEFAULT_FREE_SPEND_CAP_USD, DEFAULT_FREE_DAILY_SPEND_CAP_USD, FREE_INFLIGHT_LIMIT, LOOKUP_BUSY, BUSY_RETRY_MS, busyQueueStep, REQUEST_DEADLINE_MS, REQUEST_DEADLINE_MIN_MS, ROUND_FLOOR_MS, ROUND_FLOOR_MIN_MS, DEADLINE_MARGIN_MS, requestDeadline, clampedDeadlineBudget, clampedRoundFloor, roundAllowed, poolLifetimeExpired, USAGE_HOLD_STALE_MS, POOL_SEED_KEY, MONTHLY_REFUND_CAP, DAILY_SPEND_FULL, DEFAULT_SPEND_RATES,
+  spendCapMicro, freeDailySpendCapMicro, spendRates, usageFromResponse, addUsage, estimateSpendMicro, freeSpendBlocked, usageDecision, lookupPriced, lookupBatchAllowance,
+  packQuotaKey, packRemaining, packConsumedDelta,
+  USER_COLLECTIONS, accountDeletePlan,
   DELETE_AUTH_MAX_AGE_SEC, ACCOUNT_DELETE_TIMEOUT_MS, signInIsRecent, DELETED_USER_TTL_MS, deletedUserExpireAt, tombstoneDue, LOOKUPS_PAUSED,
   reserveFits, lookupItemHoldMicro, lookupTypicalMicro, operationTypicalMicro, lookupReserveMicro, reconcileSpendMicro, loanEmailRedaction, loanTargetsFromLends, loanRedactTargets, loansToMirror, deleteRetryRoute,
   ACCOUNT_DELETED_NOTE, deletedAccountGate, deleteCleanupResult, cleanupRetryPlan, cleanupQueueBody,
@@ -2675,7 +2275,7 @@ const GearLogic = {
   countedValue, csvExportField, csvCell, publicWeightNote, lookupAnswerRestricted, localDay,
   gunMarketUrl, stripGunMarketSources, stripGunMarketText, pickModelAnswer, settleLookup, settleDeal, keepManualPrice, stampManualPrices, userEnteredPrice, lookupPlan, saveNeedsLookup, saveShouldLookup, bulkLookupIds, singleLookupIds, applyMarketPrices,
   keepSignedIn, firestoreMemoryOnly, SIGN_OUT_WAIT_MS, settleOrTimeout, signOutConfirmNeeded, armorySubject, armoryLookupBlocked, photoIdBlocked,
-  LEGACY_STORAGE_CATEGORY, STORAGE_CATEGORY, MAGAZINES_CATEGORY, LEGACY_MAGAZINES_CATEGORY, BELTS_CATEGORY, LEGACY_BELTS_CATEGORY, ARMOR_CATEGORY, GEAR_CATEGORIES, CATEGORY_HINTS, PRICE_BACKSTOP,
+  LEGACY_STORAGE_CATEGORY, STORAGE_CATEGORY, MAGAZINES_CATEGORY, LEGACY_MAGAZINES_CATEGORY, BELTS_CATEGORY, LEGACY_BELTS_CATEGORY, ARMOR_CATEGORY, GEAR_CATEGORIES, CATEGORY_HINTS,
   migrateCategoryName, migrateRecordCategories, explicitCategoryChoice, magShelfPending, answerMagShelf, beltRigPending, answerBeltRig,
   magazinesBeltPending, answerMagazinesBelt, magazineCategory, clearMagazineAutoPrices, slotAllowsCategory, starterSlotScore,
   keepMovedCategory, mergeCategoryAnswers, pricedPhotoCategories, photoIdSuggestion, photoIdHardBlocked, photoIdBlockReason,

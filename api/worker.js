@@ -3,23 +3,21 @@
 // Header: Authorization: Bearer <Firebase ID token from the signed-in app user>
 // Returns { results: [{ id, ok, retailNew, usedLow, usedHigh, value, weightOz, priceNote, weightNote, sources }] }
 // Secrets (set in the Cloudflare dashboard, never in code): ANTHROPIC_API_KEY, FIREBASE_SERVER_API_KEY,
-// FIREBASE_SA_JSON, EMAIL_HMAC_KEY, REVENUECAT_SECRET_API_KEY.
-// REVENUECAT_SECRET_API_KEY is the RevenueCat secret API key. It is not a public SDK key.
-// Without it, every account stays on the free plan and there is no customer to delete.
-// The worker never writes that secret, FIREBASE_SA_JSON, or the service-account JSON into a response or a log line.
+// FIREBASE_SA_JSON, EMAIL_HMAC_KEY.
+// The worker never writes FIREBASE_SA_JSON or the service-account JSON into a response or a log line.
 // FIREBASE_SERVER_API_KEY is a second Google key restricted to the Identity Toolkit API, with no app restriction.
 // FIREBASE_SA_JSON is a Google service account with Cloud Datastore User on gear-locker-c248c. It is not required for deletion to finish.
 // The public web key is not used here. Other vars use the defaults below unless the dashboard sets them. BETA_ONLY stays unset.
 // Vars (dashboard, kept across deploys): FIREBASE_PROJECT, ALLOWED_ORIGINS, MODEL, FALLBACK_MODEL,
-// ALLOWED_EMAILS (used only when BETA_ONLY=true), BETA_ONLY, REVIEW_EMAILS, REVIEW_DAILY_LIMIT,
-// DAILY_AI_LIMIT, ALERT_DAILY_CAP, WATCH_BATCH, MIN_ALERT_GAP_HOURS, FREE_SPEND_CAP_USD, FREE_DAILY_SPEND_CAP_USD,
-// PLAN_LIMIT_FREE, PLAN_LIMIT_PRO, PLAN_LIMIT_ARMORY, SPEND_INPUT_PER_MILLION, SPEND_OUTPUT_PER_MILLION, SPEND_SEARCH_EACH,
+// ALLOWED_EMAILS (used only when BETA_ONLY=true), BETA_ONLY,
+// ALERT_DAILY_CAP, WATCH_BATCH, MIN_ALERT_GAP_HOURS, FREE_SPEND_CAP_USD,
+// SPEND_INPUT_PER_MILLION, SPEND_OUTPUT_PER_MILLION, SPEND_SEARCH_EACH,
 // SPEND_RESERVE_USD (optional floor under the worst-case lookup hold; it cannot lower that hold),
 // FALLBACK_INPUT_PER_MILLION, FALLBACK_OUTPUT_PER_MILLION, FALLBACK_SEARCH_EACH (fallback model rates; a lookup hold adds one search round and one answer round at these rates)
 // Free spend and per-uid quotas are reserved in the UsageLedger Durable Object, not by a KV read-then-write.
 // A confirmed email can use lookups. BETA_ONLY=true requires ALLOWED_EMAILS again.
 
-import { decideAccess, attemptQuotaKey, dailySpendKey, alertQuotaKey, monthQuotaKey, monthRefundKey, selectDueWatches, saleRestricted, publicWeightNote, localDay, pickModelAnswer, stripGunMarketSources, settleLookup, settleDeal, GEAR_CATEGORIES, PRICE_BACKSTOP, pricedPhotoCategories, photoIdSuggestion, photoIdHardBlocked, betaOnly, isReviewEmail, planMonthlyLimit, reviewDailyLimit, spendCapMicro, freeDailySpendCapMicro, spendRates, usageFromResponse, addUsage, estimateSpendMicro, accountDeletePlan, deleteRevenueCatCustomerNow, signInIsRecent, LOOKUPS_PAUSED, clampMaxTokens, MODEL_CALLS, callHoldMicro, estimateInputTokens, ratesForModel, roundFits, roundInputTokens, SEARCH_RESULT_TOKENS, deleteCleanupResult, cleanupRetryPlan, cleanupQueueBody, lookupBatchAllowance, lookupPriced, lookupTypicalMicro, operationTypicalMicro, poolSpendKey, inflightKey, packQuotaKey, packRemaining, resolveBilling, FREE_INFLIGHT_LIMIT, MONTHLY_REFUND_CAP, REQUEST_DEADLINE_MS, ROUND_FLOOR_MS, clampedDeadlineBudget, clampedRoundFloor, roundAllowed, poolLifetimeExpired } from "../js/logic.js";
+import { decideAccess, attemptQuotaKey, dailySpendKey, alertQuotaKey, monthQuotaKey, monthRefundKey, selectDueWatches, localDay, pickModelAnswer, stripGunMarketSources, settleLookup, settleDeal, GEAR_CATEGORIES, pricedPhotoCategories, photoIdSuggestion, betaOnly, spendCapMicro, spendRates, usageFromResponse, addUsage, estimateSpendMicro, accountDeletePlan, signInIsRecent, LOOKUPS_PAUSED, clampMaxTokens, MODEL_CALLS, callHoldMicro, estimateInputTokens, ratesForModel, roundFits, roundInputTokens, SEARCH_RESULT_TOKENS, deleteCleanupResult, cleanupRetryPlan, cleanupQueueBody, lookupBatchAllowance, lookupPriced, lookupTypicalMicro, operationTypicalMicro, poolSpendKey, inflightKey, FREE_INFLIGHT_LIMIT, MONTHLY_REFUND_CAP, REQUEST_DEADLINE_MS, ROUND_FLOOR_MS, clampedDeadlineBudget, clampedRoundFloor, roundAllowed, poolLifetimeExpired } from "../js/logic.js";
 import { sendWebPush, pushEndpointOk } from "./webpush.js";
 import { deleteUserFirestore } from "./account-delete.js";
 import { serviceAccountLogLine, sweepTombstones } from "./firestore-admin.js";
@@ -45,12 +43,9 @@ export function setTestHandlerDelay(ms) {
   testHandlerDelayMs = Math.max(0, Math.round(+ms || 0));
 }
 
-// Native shells only. A wildcard is not allowed. The public site stays on its own origin list.
-const NATIVE_ORIGINS = ["capacitor://warbox.local", "https://warbox.local"];
 function cors(env, req) {
   const origin = req.headers.get("origin") || "";
   const allowed = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
-  for (const extra of NATIVE_ORIGINS) if (!allowed.includes(extra)) allowed.push(extra);
   const ok = allowed.includes(origin);
   return {
     "access-control-allow-origin": ok ? origin : allowed[0] || "null",
@@ -99,24 +94,9 @@ const CONDITION = {
   "Needs-repair": "damaged/needs repair: below the low end of the used range",
 };
 function prompt(it) {
-  const restricted = saleRestricted(it) || it.weightOnly;
-  const wish = it.kind === "wish" && !restricted;
+  const wish = it.kind === "wish";
   const name = it.name || "";
   const brand = it.brand || "unknown";
-  if (restricted) {
-    return `You look up the published weight of one piece of gear for a personal inventory app. Do not look up a price. Do not name a store, a seller, or a place to buy it.
-
-Item: ${name}
-Brand / model: ${brand}
-Category: ${it.category || "unknown"}
-
-Use web search only for the maker's listed weight (at most 2 searches). Do not price firearms, suppressors, frames, lower receivers, ammunition, magazines, belts, or trigger parts.
-Set retailNew, usedLow, usedHigh, and value to null. Set priceNote to "" and sources to [].
-weightOz = the weight of ONE unit in ounces (1 lb = 16 oz, 1 g = 0.035274 oz), rounded to 0.1. If sizes differ and none is given, use size Medium and say so in weightNote. The weight note must not include a price or a store name.
-
-When done, reply with ONLY this JSON object:
-{"retailNew": null, "usedLow": null, "usedHigh": null, "value": null, "weightOz": number|null, "priceNote": "", "weightNote": "short source, e.g. maker spec", "sources": []}`;
-  }
   return `You look up real, current US market data for one piece of tactical / outdoor gear for a personal inventory app.
 
 Item: ${name}
@@ -131,11 +111,10 @@ Use web search (at most 3 searches). Good searches:
 - "<brand> <name> ebay sold" and "<brand> <name> tacswap" for USED prices${wish ? "\nThis is a wishlist item the user wants to buy. If the brand is blank the name may be a generic need (e.g. \"Eye protection\"): pick a well-regarded mid-range product, price it, and name it in priceNote." : ""}
 
 If the brand is blank or "unknown", the user doesn't know the maker: work out the most likely kind of item from the name, category and color, and give typical prices and weight for a common mid-range version of it. Start priceNote with "Estimate:" and name what you based it on (e.g. "Estimate: typical MOLLE IFAK pouch, $25-45 new").
-Always give a price even if used comps are thin: if you only find new prices, set retailNew from them and estimate usedLow/usedHigh as about 50-75% of new. The exception below overrides this.
+Always give a price even if used comps are thin: if you only find new prices, set retailNew from them and estimate usedLow/usedHigh as about 50-75% of new.
 value = the per-unit value for THIS item's condition (${CONDITION[it.condition] || CONDITION.Good}).
 weightOz = the weight of ONE unit in ounces (1 lb = 16 oz, 1 g = 0.035274 oz), rounded to 0.1. If sizes differ and none is given, use size Medium and say so in weightNote.
 Use null only for things you truly could not find. Never invent numbers.
-${PRICE_BACKSTOP}
 
 When done searching, your final message must be ONLY this JSON object, no other words before or after it:
 {"retailNew": number|null, "usedLow": number|null, "usedHigh": number|null, "value": number|null, "weightOz": number|null, "priceNote": "one short sentence with the comps you found, e.g. 'Amazon $129, eBay sold $85-120, TacSwap ~$110'", "weightNote": "short source, e.g. 'Crye spec, size M'", "sources": [{"label": "Amazon", "url": "https://..."}]}`;
@@ -330,7 +309,7 @@ async function identify(env, img, hint, deadline) {
   const priced = pricedPhotoCategories(CATS);
   const ask = `This photo shows one piece of tactical, outdoor, shooting or medical gear that the owner wants to add to their inventory app.${hint ? ` They called it: "${hint}".` : ""}
 Identify it. Look for logos, labels, tags, stitching patterns and distinctive design to name the maker and model if you can; if you can't tell the maker, say what kind of item it is.
-If the photo is a firearm, suppressor, lower receiver, magazine, ammunition belt, trigger part, or auto-fire device, set category to "". A plate carrier or chest rig uses Armor & Carriers. A battle belt, duty belt, or rigger's belt uses Belts. Do not mention a price or a place to buy it.
+A plate carrier or chest rig uses Armor & Carriers. A battle belt, duty belt, or rigger's belt uses Belts. Do not mention a price or a place to buy it.
 Reply with ONLY this JSON object:
 {"name": "short item name, e.g. 'Double M4 mag pouch' or 'IFAK pouch'", "brand": "maker and model if identifiable with reasonable confidence, else empty string", "category": one of ${JSON.stringify(priced)} or "", "color": "color or camo pattern", "confidence": "high|medium|low", "summary": "one short sentence on what it looks like and what gave it away"}`;
   let r;
@@ -375,14 +354,8 @@ Use web search (at most 2 searches). Check TacSwap listings, eBay Buy It Now lis
 When done, reply with ONLY this JSON object:
 {"price": number|null, "where": "site or seller, e.g. 'TacSwap' or 'Amazon'", "url": "https link to the listing", "condition": "new|used|like new", "note": "one short sentence, e.g. 'Used, good condition, ships free'"}`;
 }
-function priceRouteBlocked(it) {
-  const category = String((it && it.category) || "");
-  if (category === "Magazines" || category === "Magazines & Belts") return true;
-  return saleRestricted(it || {});
-}
 async function dealCheck(env, w, budget, deadline) {
   deadline = deadline || openDeadline(env);
-  if (priceRouteBlocked(w)) return { price: null, where: "", url: "", condition: "", note: "", date: localDay(new Date()), hit: false, usage: { input_tokens: 0, output_tokens: 0, web_search_requests: 0 } };
   const spec = MODEL_CALLS.deal;
   const model = env.MODEL || "claude-haiku-5-5";
   const tools = [{ type: "web_search_20250305", name: "web_search", max_uses: spec.searches }];
@@ -453,25 +426,12 @@ function settleCall(ctx, promise) {
   }
   return promise;
 }
-async function loadBilling(env, user, signal) {
-  const uid = user && (user.sub || user.uid);
-  try {
-    const billing = await resolveBilling(env, uid, undefined, undefined, signal);
-    return billing && billing.plan ? billing : { plan: "free", packGranted: 0, configured: false };
-  } catch {
-    return { plan: "free", packGranted: 0, configured: false };
-  }
-}
 async function reserveCall(env, user, op, count, extra) {
   extra = extra || {};
   const stub = usageStub(env);
   if (!stub) return { ok: false, status: 503, error: "Lookups are paused until usage storage is connected.", reserved: 0 };
   const n = Math.max(1, +count || 1);
-  const email = String((user && user.email) || "");
-  const review = isReviewEmail(email, env);
-  const billing = extra.billing || await loadBilling(env, user);
-  const plan = billing.plan === "pro" || billing.plan === "armory" ? billing.plan : "free";
-  const skipSpend = review || plan !== "free";
+  const skipSpend = false;
   const day = extra.now instanceof Date ? extra.now : new Date();
   const uid = user && (user.sub || user.uid);
   const dailyKey = attemptQuotaKey(uid, day);
@@ -480,43 +440,43 @@ async function reserveCall(env, user, op, count, extra) {
   const spendDayKey = dailySpendKey(uid, day);
   const alertKey = alertQuotaKey(uid, day);
   const spendKey = poolSpendKey(day);
-  const flightKey = skipSpend ? "" : inflightKey(uid, day);
+  const flightKey = inflightKey(uid, day);
   const namedDaily = extra.dailyEach != null && extra.dailyEach !== "";
-  const dailyEach = skipSpend ? 0 : (namedDaily ? Math.max(0, Math.round(+extra.dailyEach)) : operationTypicalMicro(env, op));
+  const dailyEach = namedDaily ? Math.max(0, Math.round(+extra.dailyEach)) : operationTypicalMicro(env, op);
   const legacySpend = await legacyPoolSpend(env);
   try {
     const reserved = await stub.reserve({
       id: crypto.randomUUID(),
-      reserve: skipSpend ? 0 : (extra.reserveMicro != null ? Math.max(0, Math.round(+extra.reserveMicro)) : callHoldMicro(env, op, extra.inputTokens) * n),
+      reserve: extra.reserveMicro != null ? Math.max(0, Math.round(+extra.reserveMicro)) : callHoldMicro(env, op, extra.inputTokens) * n,
       reserveEach: Math.max(0, Math.round(+extra.reserveEach || 0)),
       partial: !!extra.partial,
       cap: spendCapMicro(env),
       skipSpend,
-      skipMonth: review,
+      skipMonth: true,
       dailyAdd: n,
-      dailyLimit: review ? reviewDailyLimit(env) : +(env.DAILY_AI_LIMIT || 40),
+      dailyLimit: 1e9,
       monthAdd: n,
-      monthLimit: planMonthlyLimit(plan, env),
-      packKey: review ? "" : packQuotaKey(uid),
-      packGranted: review ? 0 : Math.max(0, Math.round(+billing.packGranted || 0)),
+      monthLimit: 0,
+      packKey: "",
+      packGranted: 0,
       alertAdd: extra.alertAdd || 0,
       alertLimit: +(env.ALERT_DAILY_CAP || 6),
       dailyKey,
       monthKey,
       dailySpendKey: spendDayKey,
-      dailySpendCap: skipSpend ? null : freeDailySpendCapMicro(env),
+      dailySpendCap: null,
       dailyEach,
       alertKey,
       spendKey,
       inflightKey: flightKey,
-      inflightLimit: flightKey ? FREE_INFLIGHT_LIMIT : 0,
+      inflightLimit: FREE_INFLIGHT_LIMIT,
       seedSpend: legacySpend,
       now: day.getTime(),
     });
     if (reserved.poolSeeded && env.WATCH && typeof env.WATCH.delete === "function") {
       try { await env.WATCH.delete("spend:free"); } catch { /* the ledger already kept the balance */ }
     }
-    return { ...reserved, dailyKey, monthKey, refundKey, alertKey, dailySpendKey: spendDayKey, spendKey, inflightKey: flightKey, seedSpend: legacySpend, skipSpend, skipMonth: review, dailyHeld: reserved.dailyHeld || 0, packKey: review ? "" : packQuotaKey(uid), monthBase: planMonthlyLimit(plan, env), plan };
+    return { ...reserved, dailyKey, monthKey, refundKey, alertKey, dailySpendKey: spendDayKey, spendKey, inflightKey: flightKey, seedSpend: legacySpend, skipSpend, skipMonth: true, dailyHeld: reserved.dailyHeld || 0, packKey: "", monthBase: 0 };
   } catch {
     return { ok: false, status: 503, error: LOOKUPS_PAUSED, reserved: 0, charged: 0 };
   }
@@ -598,7 +558,7 @@ async function usageSnapshot(env, uid, now) {
   const stub = usageStub(env);
   if (!stub) return null;
   try {
-    const read = await stub.read({ keys: [attemptQuotaKey(uid, now), monthQuotaKey(uid, now), alertQuotaKey(uid, now), dailySpendKey(uid, now), poolSpendKey(now), packQuotaKey(uid)] });
+    const read = await stub.read({ keys: [attemptQuotaKey(uid, now), monthQuotaKey(uid, now), alertQuotaKey(uid, now), dailySpendKey(uid, now), poolSpendKey(now)] });
     return (read && read.values) || {};
   } catch { return null; }
 }
@@ -722,23 +682,12 @@ async function runDueWatches(env, budget, deadline) {
     if (!email || u.rec.emailVerified === false) continue;
     const access = decideAccess({ email, email_verified: true }, env);
     if (!access.ok) continue;
-    const who = { sub: u.uid, email };
-    const review = isReviewEmail(email, env);
-    const billing = await loadBilling(env, who);
-    const plan = billing.plan === "pro" || billing.plan === "armory" ? billing.plan : "free";
     const counts = await usageSnapshot(env, u.uid, now);
     if (!counts) continue;
-    const dailyLimit = review ? reviewDailyLimit(env) : +(env.DAILY_AI_LIMIT || 40);
-    const packLeft = review ? 0 : packRemaining(billing.packGranted, counts[packQuotaKey(u.uid)] || 0);
-    if ((counts[attemptQuotaKey(u.uid, now)] || 0) >= dailyLimit) continue;
-    if (!review && (counts[monthQuotaKey(u.uid, now)] || 0) >= planMonthlyLimit(plan, env) + packLeft) continue;
-    if (!review && plan === "free" && (counts[poolSpendKey(now)] || 0) >= spendCapMicro(env)) continue;
-    if (!review && plan === "free" && (counts[dailySpendKey(u.uid, now)] || 0) >= freeDailySpendCapMicro(env)) continue;
+    if ((counts[poolSpendKey(now)] || 0) >= spendCapMicro(env)) continue;
     if ((counts[alertQuotaKey(u.uid, now)] || 0) >= alertLimit) continue;
-    u.billing = billing;
     eligible.push(u);
   }
-  eligible.forEach(u => { u.list = (u.list || []).filter(w => w && !priceRouteBlocked(w)); });
   const picked = selectDueWatches(eligible.filter(u => u.list.length), { now, budget, minGapMs: gapMs });
   const dirty = new Map();
   let done = 0;
@@ -747,9 +696,9 @@ async function runDueWatches(env, budget, deadline) {
     if (runDeadlineClosed(deadline)) break;
     const u = eligible.find(x => x.uid === p.uid);
     const w = u && u.rec.list.find(x => x.id === p.watch.id);
-    if (!w || priceRouteBlocked(w)) continue;
+    if (!w) continue;
     const who = { sub: u.uid, email: u.rec.email };
-    const hold = await reserveCall(env, who, "deal", 1, { alertAdd: 1, inputTokens: estimateInputTokens(JSON.stringify(w)), billing: u.billing });
+    const hold = await reserveCall(env, who, "deal", 1, { alertAdd: 1, inputTokens: estimateInputTokens(JSON.stringify(w)) });
     if (!hold.ok) continue;
     const wasHit = !!(w.best && w.best.hit);
     let checked = true;
@@ -934,11 +883,8 @@ async function lookupOne(env, it, budget, deadline) {
     category: String(it.category || "").slice(0, 60), condition: String(it.condition || "Good").slice(0, 20), color: String(it.color || "").slice(0, 40),
     notes: "", kind: it.kind === "wish" ? "wish" : "item",
     arm: String(it.arm || "").slice(0, 8), caliber: String(it.caliber || "").slice(0, 40), load: String(it.load || "").slice(0, 80),
-    weightOnly: it.weightOnly === true || it.weightOnly === "true",
   };
   if (!clean.name) return { id: clean.id, ok: false, error: "missing name", usage: { input_tokens: 0, output_tokens: 0, web_search_requests: 0 }, spendMicro: 0 };
-  if (priceRouteBlocked(clean)) clean.weightOnly = true;
-  if (clean.kind === "wish" && priceRouteBlocked(clean)) return { id: clean.id, ok: false, error: "Price search skips this item.", usage: { input_tokens: 0, output_tokens: 0, web_search_requests: 0 }, spendMicro: 0 };
   let data, usage = { input_tokens: 0, output_tokens: 0, web_search_requests: 0 }, spendMicro = 0;
   const primary = env.MODEL || "claude-haiku-5-5";
   const limit = budget == null ? null : budget;
@@ -971,13 +917,10 @@ async function lookupOne(env, it, budget, deadline) {
   const settled = settleLookup(clean, parsed);
   if (!settled.apply) { const e = new Error("couldn't read the lookup answer, try again"); e.usage = usage; e.spendMicro = spendMicro; throw e; }
   const { apply, ...fields } = settled;
-  if (priceRouteBlocked(clean) || clean.weightOnly) {
-    return { id: clean.id, ok: true, retailNew: null, usedLow: null, usedHigh: null, value: null, weightOz: fields.weightOz, priceNote: "", weightNote: publicWeightNote(parsed.weightNote), sources: [], usage, spendMicro };
-  }
   return { id: clean.id, ok: true, ...fields, usage, spendMicro };
 }
 
-const DEFAULTS = { FIREBASE_PROJECT: "gear-locker-c248c", ALLOWED_ORIGINS: "https://ace0nbase.github.io,capacitor://warbox.local,https://warbox.local", MODEL: "claude-haiku-5-5", FALLBACK_MODEL: "claude-sonnet-5-5", MAX_ITEMS: "4", ALLOWED_EMAILS: "", BETA_ONLY: "", REVIEW_EMAILS: "", REVIEW_DAILY_LIMIT: "8", FREE_SPEND_CAP_USD: "25", FREE_DAILY_SPEND_CAP_USD: "0.75", PLAN_LIMIT_FREE: "10", PLAN_LIMIT_PRO: "100", PLAN_LIMIT_ARMORY: "500", SPEND_INPUT_PER_MILLION: "1", SPEND_OUTPUT_PER_MILLION: "5", SPEND_SEARCH_EACH: "0.01", FALLBACK_INPUT_PER_MILLION: "3", FALLBACK_OUTPUT_PER_MILLION: "15", FALLBACK_SEARCH_EACH: "0.01", MAX_WATCHES: "10", WATCH_BATCH: "6", DAILY_AI_LIMIT: "40", ALERT_DAILY_CAP: "6", MIN_ALERT_GAP_HOURS: "20" };
+const DEFAULTS = { FIREBASE_PROJECT: "gear-locker-c248c", ALLOWED_ORIGINS: "https://ace0nbase.github.io,https://getwarbox.com,https://www.getwarbox.com", MODEL: "claude-haiku-5-5", FALLBACK_MODEL: "claude-sonnet-5-5", MAX_ITEMS: "4", ALLOWED_EMAILS: "", BETA_ONLY: "", FREE_SPEND_CAP_USD: "25", SPEND_INPUT_PER_MILLION: "1", SPEND_OUTPUT_PER_MILLION: "5", SPEND_SEARCH_EACH: "0.01", FALLBACK_INPUT_PER_MILLION: "3", FALLBACK_OUTPUT_PER_MILLION: "15", FALLBACK_SEARCH_EACH: "0.01", MAX_WATCHES: "10", WATCH_BATCH: "6", ALERT_DAILY_CAP: "6", MIN_ALERT_GAP_HOURS: "20" };
 const ROUTES = ["/lookup", "/identify", "/watch/sync", "/watch/status", "/watch/check", "/watch/push", "/battery", "/ammo", "/pace"];
 
 export default {
@@ -1013,24 +956,8 @@ export default {
         if (cleanup.status !== 200) return json(cleanup.body, cleanup.status, h);
         const removed = await deleteAuthUser(env, idToken);
         if (!removed.ok) return json({ error: removed.error }, 502, h);
-        // The sign-in is already gone. A slow customer delete must not hold this 200.
-        settleCall(ctx, deleteRevenueCatCustomerNow(env, accountUser.sub).catch(() => {}));
         return json(cleanup.body, 200, h);
       } catch { return json({ error: "Couldn't finish deleting the account. Your sign-in is still here. Try again." }, 502, h); }
-    }
-    if (url.pathname === "/account/plan") {
-      if (req.method !== "POST") return json({ error: "Not found" }, 404, h);
-      const planToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-      let planUser;
-      try { planUser = await verifyFirebaseToken(planToken, env.FIREBASE_PROJECT, deadline.signal); }
-      catch { return json({ error: "Please sign in again." }, 401, h); }
-      const billing = await loadBilling(env, planUser, deadline.signal);
-      const plan = billing.plan === "pro" || billing.plan === "armory" ? billing.plan : "free";
-      const snap = await usageSnapshot(env, planUser.sub, new Date());
-      const consumed = snap ? (snap[packQuotaKey(planUser.sub)] || 0) : 0;
-      const extra = packRemaining(billing.packGranted, consumed);
-      const planLimit = planMonthlyLimit(plan, env);
-      return json({ ok: true, plan, planLimit, packRemaining: extra, monthLimit: planLimit + extra }, 200, h);
     }
     if (url.pathname === "/account/session") {
       if (req.method !== "POST") return json({ error: "Not found" }, 404, h);
@@ -1077,7 +1004,7 @@ export default {
         const max = +(env.MAX_WATCHES || 10);
         const inList = Array.isArray(body.watches) ? body.watches : [];
         const old = new Map(rec.list.map(w => [w.id, w]));
-        const next = inList.slice(0, max).filter(w => w && w.id && w.name && +w.target > 0 && !priceRouteBlocked(w)).map(w => {
+        const next = inList.slice(0, max).filter(w => w && w.id && w.name && +w.target > 0).map(w => {
           const o = old.get(String(w.id)) || {};
           const same = o.name === String(w.name) && o.brand === String(w.brand || "");
           return { id: String(w.id).slice(0, 80), name: String(w.name).slice(0, 120), brand: String(w.brand || "").slice(0, 120), category: String(w.category || "").slice(0, 60),
@@ -1091,12 +1018,6 @@ export default {
       if (url.pathname === "/watch/check") {
         const w = rec.list.find(x => x.id === String(body.id || ""));
         if (!w) return json({ error: "Set an alert price on this item first" }, 400, h);
-        if (priceRouteBlocked(w)) {
-          w.best = { price: null, where: "", url: "", condition: "", note: "", date: localDay(new Date()), hit: false };
-          w.lastErr = "";
-          await saveRec();
-          return json(pub(), 200, h);
-        }
         if (w.lastCheck && Date.now() - Date.parse(w.lastCheck) < 10 * 60e3) return json(pub(), 200, h);
         const watchHold = await reserveCall(env, user, "deal", 1, { alertAdd: 1, inputTokens: estimateInputTokens(JSON.stringify(body)) });
         if (!watchHold.ok) return json({ error: watchHold.error || "Try again tomorrow." }, watchHold.status || 429, h);
@@ -1138,11 +1059,6 @@ export default {
       catch (e) { await settleCall(ctx, finishCall(env, battHold.id, battHold.reserved, e.usage, spendExtra(battHold))); return json({ error: String(e.message || e).slice(0, 160) }, 502, h); }
     }
     if (url.pathname === "/identify") {
-      const subject = {
-        category: String(body.category || "").slice(0, 60),
-        arm: String(body.arm || "").slice(0, 8),
-      };
-      if (photoIdHardBlocked(subject)) return json({ error: "Photo ID isn't available for this record." }, 403, h);
       const img = String(body.image || "");
       if (!img || img.length > 2_800_000 || !/^[A-Za-z0-9+/=]+$/.test(img.slice(0, 200))) return json({ error: "Send a photo (JPEG, under 2 MB)" }, 400, h);
       const idHold = await reserveCall(env, user, "identify", 1, { inputTokens: estimateInputTokens(String(body.hint || "") + String(body.category || "")) });
@@ -1159,19 +1075,11 @@ export default {
     if (!items.length) return json({ error: "No items" }, 400, h);
     const uid = user && (user.sub || user.uid);
     const now = new Date();
-    const review = isReviewEmail(String((user && user.email) || ""), env);
-    const billing = await loadBilling(env, user);
-    const plan = billing.plan === "pro" || billing.plan === "armory" ? billing.plan : "free";
-    const dailyLimit = review ? reviewDailyLimit(env) : +(env.DAILY_AI_LIMIT || 40);
     const snap = await usageSnapshot(env, uid, now) || {};
-    const packLeft = review ? 0 : packRemaining(billing.packGranted, snap[packQuotaKey(uid)] || 0);
     const allowance = lookupBatchAllowance({
       count: items.length,
-      dailyUsed: snap[attemptQuotaKey(uid, now)] || 0,
-      dailyLimit,
-      monthUsed: snap[monthQuotaKey(uid, now)] || 0,
-      monthLimit: planMonthlyLimit(plan, env) + packLeft,
-      skipMonth: review,
+      dailyUsed: 0,
+      dailyLimit: 1e9,
     });
     const accepted = items.slice(0, allowance.allowed);
     let refused = items.slice(allowance.allowed).map(it => ({ id: String((it && it.id) || ""), ok: false, error: allowance.error }));
@@ -1179,7 +1087,7 @@ export default {
     const budgets = accepted.map(it => callHoldMicro(env, "lookup", estimateInputTokens(JSON.stringify([{ role: "user", content: prompt(it) }]))));
     const reserveMicro = budgets.reduce((sum, n) => sum + n, 0);
     const reserveEach = budgets.reduce((max, n) => Math.max(max, n), 0);
-    const lookBill = await reserveCall(env, user, "lookup", accepted.length, { reserveMicro, reserveEach, dailyEach: lookupTypicalMicro(env), partial: true, now, billing });
+    const lookBill = await reserveCall(env, user, "lookup", accepted.length, { reserveMicro, reserveEach, dailyEach: lookupTypicalMicro(env), partial: true, now });
     if (!lookBill.ok) return json({ error: lookBill.error, results: accepted.map(it => ({ id: String((it && it.id) || ""), ok: false, error: lookBill.error })).concat(refused) }, lookBill.status, h);
     const charged = Math.max(0, Math.round(+lookBill.charged || 0));
     const run = accepted.slice(0, charged);

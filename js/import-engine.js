@@ -1,7 +1,7 @@
 // On-device spreadsheet import. No network, no disk, no price lookups.
 // Column matching uses the header text only.
 
-import { GEAR_CATEGORIES, importRestricted, migrateCategoryName, saleRestricted, userEnteredPrice } from "./logic.js";
+import { GEAR_CATEGORIES, importRestricted, migrateCategoryName, userEnteredPrice } from "./logic.js";
 
 export const LIMITS = {
   fileBytes: 15 * 1024 * 1024,
@@ -627,8 +627,8 @@ function armoryFromTokens(tokens) {
 }
 
 function pricedShelf(route) {
-  if (!route || route.target !== "gear" || route.migratedFromMagShelf) return route;
-  if (route.category && !saleRestricted({ category: route.category, arm: route.arm || "" })) {
+  if (!route || route.migratedFromMagShelf) return route;
+  if (route.category && route.target !== "needs") {
     return { ...route, pricedAllowlist: true };
   }
   return route;
@@ -652,11 +652,11 @@ function classifyType(typeText, categories, source) {
   if (STORAGE_TYPES.has(key)) return pricedShelf({ target: "gear", arm: "", category: storageCategory(list), storage: true });
   const named = routeNamedCategory(key);
   if (named) return pricedShelf(named);
-  if (SUPPRESSOR_TYPES.has(key)) return { target: "armory", arm: "SU", category: "Suppressors", armType: "Suppressor" };
-  if (LOWER_TYPES.has(key)) return { target: "armory", arm: "FA", category: "Lower receiver", armType: "Lower receiver" };
+  if (SUPPRESSOR_TYPES.has(key)) return pricedShelf({ target: "armory", arm: "SU", category: "Suppressors", armType: "Suppressor" });
+  if (LOWER_TYPES.has(key)) return pricedShelf({ target: "armory", arm: "FA", category: "Lower receiver", armType: "Lower receiver" });
   if (AMMO_TYPES.has(key)) return { target: "ammo", arm: "", category: "Ammunition" };
   const firearm = exactFirearm(key, source);
-  if (firearm) return firearm;
+  if (firearm) return pricedShelf(firearm);
   // A combo marker or any word that is not the whole allowlisted value stays uncategorized.
   if (comboMarked(typeText)) return null;
   const tokens = key.split(" ").filter(Boolean);
@@ -674,9 +674,9 @@ function routeNamedCategory(name) {
   const key = normType(name);
   if (!key) return null;
   if (AMBIGUOUS_LEGACY.has(key)) return null;
-  if (key === "firearms") return { target: "armory", arm: "FA", category: "Firearms", armType: "" };
-  if (key === "suppressors" || key === "suppressor") return { target: "armory", arm: "SU", category: "Suppressors", armType: "Suppressor" };
-  if (key === "lower receiver") return { target: "armory", arm: "FA", category: "Lower receiver", armType: "Lower receiver" };
+  if (key === "firearms") return pricedShelf({ target: "armory", arm: "FA", category: "Firearms", armType: "" });
+  if (key === "suppressors" || key === "suppressor") return pricedShelf({ target: "armory", arm: "SU", category: "Suppressors", armType: "Suppressor" });
+  if (key === "lower receiver") return pricedShelf({ target: "armory", arm: "FA", category: "Lower receiver", armType: "Lower receiver" });
   if (key === "ammunition" || key === "ammo") return { target: "ammo", arm: "", category: "Ammunition" };
   if (key === "reloading") return { target: "gear", arm: "", category: "Reloading" };
   const migrated = migrateCategoryName(name);
@@ -797,7 +797,7 @@ function applyExportPrices(doc, fields) {
     doc.valueSource = "manual";
   }
   if (fields.priceDate && doc.priceSource === "market") doc.priceDate = String(fields.priceDate).slice(0, 40);
-  const restricted = saleRestricted(doc) || importRestricted(doc) || doc.migratedFromMagShelf;
+  const restricted = importRestricted(doc) || doc.migratedFromMagShelf;
   const auto = doc.priceSource === "market" || doc.priceSource === "auto";
   if (restricted && (auto || !userEnteredPrice(doc))) {
     delete doc.retailNew;
@@ -921,7 +921,6 @@ function mergeKeepsMarket(current) {
   if (!current || typeof current !== "object") return false;
   const category = String(current.category || "").trim();
   if (!category || /^needs a category$/i.test(category)) return false;
-  if (saleRestricted({ category })) return false;
   const kept = { ...current, arm: "", armType: "", kind: "", tab: "" };
   if (kept.importId && importRestricted(kept)) return false;
   return true;
@@ -1200,7 +1199,7 @@ export function planImport(tables, opts = {}) {
       if (!doc.serial && routed.target === "armory") tags.push("no serial");
       if (decision === "add" && duplicate) tags.push("possible duplicate");
       if (tags.length) doc.tags = tags;
-      if ((importRestricted(doc) || saleRestricted(doc)) && !userEnteredPrice(doc)) {
+      if (importRestricted(doc) && !userEnteredPrice(doc)) {
         delete doc.value;
         delete doc.valueSource;
         delete doc.retailNew;

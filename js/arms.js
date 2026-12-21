@@ -336,8 +336,7 @@ $("idFile").addEventListener("change",async e=>{
     if(suggested&&!editing)$("fCat").value=suggested,fireFields(),$("fCat").dispatchEvent(new Event("change"));
     if(g.color&&!$("fColor").value.trim())setColor(g.color);
     $("fName").dispatchEvent(new Event("input"));
-    const photoRestricted=GearLogic.saleRestricted(saleDraft());
-    out.innerHTML=`<span class="tag">Photo ID · ${esc(g.confidence||"low")} confidence</span><br>${esc(g.summary||"")}${g.brand?"":photoRestricted?" Look up weight does not search stores.":" Brand unknown, so prices and weight will be estimated for a typical one."}`;
+    out.innerHTML=`<span class="tag">Photo ID · ${esc(g.confidence||"low")} confidence</span><br>${esc(g.summary||"")}${g.brand?"":" Brand unknown, so prices and weight will be estimated for a typical one."}`;
   }catch(err){out.innerHTML=`<span class="tag">Photo ID</span><br>${esc(lookupFailMessage(err&&err.message,"photo ID"))}`}
   finally{if(typeof syncPhotoId==="function")syncPhotoId();else $("idBtn").disabled=false}
 });

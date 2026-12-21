@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import worker, { UsageLedger } from "../api/worker.js";
+import worker, { UsageLedger, clearJwksCache } from "../api/worker.js";
 import { attemptQuotaKey, dailySpendKey, estimateInputTokens, estimateSpendMicro, inflightKey, lookupItemHoldMicro, lookupTypicalMicro, monthQuotaKey, monthRefundKey, poolSpendKey, ratesForModel } from "../js/logic.js";
 
 const src = fs.readFileSync(new URL("../api/worker.js", import.meta.url), "utf8");
@@ -20,16 +20,16 @@ test("lookup without a sign-in token is rejected", async () => {
   assert.equal(res.status, 401);
 });
 
-test("the worker keeps the hourly budget and allows only the named native origins", () => {
+test("the worker keeps the hourly budget and the public site origins", () => {
   assert.match(src, /WATCH_BATCH:\s*"6"/);
   assert.doesNotMatch(src, /WATCH_BATCH:\s*"12"/);
-  assert.match(src, /ALLOWED_ORIGINS:\s*"https:\/\/ace0nbase\.github\.io,capacitor:\/\/warbox\.local,https:\/\/warbox\.local"/);
-  assert.match(src, /NATIVE_ORIGINS/);
-  assert.doesNotMatch(src, /capacitor:\/\/\*/);
-  assert.doesNotMatch(src, /capacitor:\/\/localhost/);
-  assert.match(src, /DAILY_AI_LIMIT:\s*"40"/);
+  assert.match(src, /ALLOWED_ORIGINS:\s*"https:\/\/ace0nbase\.github\.io,https:\/\/getwarbox\.com,https:\/\/www\.getwarbox\.com"/);
+  assert.doesNotMatch(src, /NATIVE_ORIGINS/);
+  assert.doesNotMatch(src, /capacitor:\/\//);
+  assert.doesNotMatch(src, /DAILY_AI_LIMIT/);
   assert.match(src, /ALERT_DAILY_CAP:\s*"6"/);
   assert.match(src, /MIN_ALERT_GAP_HOURS:\s*"20"/);
+  assert.match(src, /FREE_SPEND_CAP_USD:\s*"25"/);
   assert.match(src, /notes:\s*""/);
   assert.equal((src.match(/max_uses:\s*spec\.searches/g) || []).length, 4);
   assert.doesNotMatch(src, /max_uses:\s*\d/);
@@ -37,20 +37,16 @@ test("the worker keeps the hourly budget and allows only the named native origin
   assert.match(src, /roundFits/);
   assert.match(src, /SEARCH_RESULT_TOKENS/);
   assert.match(src, /Ammo price search is turned off/);
-  assert.match(src, /Do not look up a price/);
+  assert.doesNotMatch(src, /Do not look up a price/);
   assert.doesNotMatch(src, /function ammoLookup|AmmoSeek/);
   const dealAt = src.indexOf("async function dealCheck");
-  const guardAt = src.indexOf("if (priceRouteBlocked(w))", dealAt);
   const fetchAt = src.indexOf("https://api.anthropic.com", dealAt);
-  assert.ok(dealAt > 0 && guardAt > dealAt && guardAt < fetchAt);
-  assert.match(src, /!priceRouteBlocked\(w\)/);
-  assert.match(src, /category === "Magazines"/);
-  assert.match(src, /category === "Magazines & Belts"/);
+  assert.ok(dealAt > 0 && fetchAt > dealAt);
+  assert.doesNotMatch(src, /priceRouteBlocked/);
   const lookupAt = src.indexOf("async function lookupOne");
-  const blockAt = src.indexOf("priceRouteBlocked(clean)", lookupAt);
   const claudeAt = src.indexOf("callClaude", lookupAt);
-  assert.ok(lookupAt > 0 && blockAt > lookupAt && blockAt < claudeAt);
-  assert.match(src, /publicWeightNote\(parsed\.weightNote\)/);
+  assert.ok(lookupAt > 0 && claudeAt > lookupAt);
+  assert.doesNotMatch(src, /weightOnly/);
   assert.match(src, /pickModelAnswer\(/);
   assert.match(src, /settleLookup\(clean, parsed\)/);
   assert.match(src, /settleDeal\(w, j\)/);
@@ -60,19 +56,14 @@ test("the worker keeps the hourly budget and allows only the named native origin
   assert.doesNotMatch(src, /"restricted"/);
   assert.doesNotMatch(src, /normalizeGearLabel/);
   assert.match(src, /stripGunMarketSources/);
-  assert.match(src, /\$\{PRICE_BACKSTOP\}/);
-  assert.match(src, /photoIdHardBlocked\(subject\)/);
-  assert.match(src, /loadBilling/);
-  assert.match(src, /packQuotaKey/);
-  assert.match(src, /url\.pathname === "\/account\/plan"/);
-  const planAt = src.indexOf('url.pathname === "/account/plan"');
-  assert.ok(planAt > 0 && planAt < src.indexOf("if (!env.ANTHROPIC_API_KEY)"));
-  assert.match(src, /verifyFirebaseToken\(planToken, env\.FIREBASE_PROJECT, deadline\.signal\)/);
-  assert.doesNotMatch(src, /REVENUECAT_SECRET_API_KEY\s*=\s*"/);
-  assert.doesNotMatch(src, /console\.log\([^)]*REVENUECAT/);
+  assert.doesNotMatch(src, /PRICE_BACKSTOP/);
+  assert.doesNotMatch(src, /photoIdHardBlocked/);
+  assert.doesNotMatch(src, /loadBilling/);
+  assert.doesNotMatch(src, /url\.pathname === "\/account\/plan"/);
+  assert.doesNotMatch(src, /REVENUECAT_SECRET_API_KEY/);
   assert.doesNotMatch(src, /console\.log\([^)]*FIREBASE_SA_JSON/);
   assert.match(src, /pricedPhotoCategories\(CATS\)/);
-  assert.ok(src.indexOf("Do not look up a price") < src.indexOf("${PRICE_BACKSTOP}"));
+  assert.match(src, /skipMonth: true/);
   const delAt = src.indexOf('url.pathname === "/account/delete"');
   const keyAt = src.indexOf("if (!env.ANTHROPIC_API_KEY)");
   assert.ok(delAt > 0 && keyAt > delAt);
@@ -90,9 +81,7 @@ test("the worker keeps the hourly budget and allows only the named native origin
   assert.match(delBody, /sign-in is still here/);
   assert.match(delBody, /Couldn't finish deleting the account/);
   assert.match(delBody, /deleteCleanupResult/);
-  assert.match(delBody, /settleCall\(ctx, deleteRevenueCatCustomerNow/);
-  assert.ok(delBody.indexOf("deleteAuthUser") < delBody.indexOf("settleCall(ctx, deleteRevenueCatCustomerNow"));
-  assert.doesNotMatch(delBody, /await deleteRevenueCatCustomerNow/);
+  assert.doesNotMatch(delBody, /deleteRevenueCatCustomerNow/);
   const queueFn = src.slice(src.indexOf("async function queueUsageCleanup"), src.indexOf("async function retryQueuedCleanups"));
   assert.match(queueFn, /CLEANUP_PREFIX \+ uid/);
   assert.doesNotMatch(queueFn, /redactPending/);
@@ -323,13 +312,12 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     ]);
     const body = await res.json();
     assert.equal(res.status, 200, JSON.stringify(body));
-    assert.equal(body.results.filter(r => r.ok).length, 2);
+    assert.equal(body.results.filter(r => r.ok).length, 3);
     assert.equal(body.results.find(r => r.id === "c").ok, false);
-    assert.equal(body.results.find(r => r.id === "d").ok, false);
-    assert.match(body.results.find(r => r.id === "d").error, /this month's lookups/);
-    assert.equal(sql.rows.get(monthKey), 9);
-    assert.equal(sql.rows.get(dayKey), 3);
-    assert.equal(anthropic, 3);
+    assert.equal(body.results.find(r => r.id === "d").ok, true);
+    assert.equal(sql.rows.get(monthKey), 7);
+    assert.equal(sql.rows.get(dayKey), 4);
+    assert.equal(anthropic, 4);
 
     const raceSql = fakeSql();
     const race = new UsageLedger({ storage: { sql: raceSql } }, {});
@@ -344,7 +332,7 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     ]);
     await raceBatchStarted;
     await new Promise(r => setTimeout(r, 100));
-    assert.equal(raceSql.rows.get(monthKey), 9);
+    assert.equal(raceSql.rows.get(monthKey), 5);
     assert.equal(raceSql.rows.get(inflightKey(sub, now)), 4);
     releaseRaceBatch();
     const pair = await pairPromise;
@@ -362,15 +350,14 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     }
     assert.equal(busy, 1);
     assert.equal(pricedRace, 4);
-    assert.equal(raceSql.rows.get(monthKey), 9);
+    assert.equal(raceSql.rows.get(monthKey), 5);
     assert.equal(raceSql.rows.get(dayKey), 4);
     assert.equal(raceSql.rows.get(inflightKey(sub, now)) || 0, 0);
     const follow = await post(race, [9, 10, 11, 12].map(item));
     const followBody = await follow.json();
     assert.equal(follow.status, 200, JSON.stringify(followBody));
-    assert.equal(followBody.results.filter(r => r.ok).length, 1);
-    assert.match(followBody.results.find(r => !r.ok).error, /this month's lookups/);
-    assert.equal(raceSql.rows.get(monthKey), 10);
+    assert.equal(followBody.results.filter(r => r.ok).length, 4);
+    assert.equal(raceSql.rows.get(monthKey), 5);
 
     const junkSql = fakeSql();
     const junk = new UsageLedger({ storage: { sql: junkSql } }, {});
@@ -397,15 +384,12 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
       }
     }
     const unit = estimateSpendMicro({ input_tokens: 1000, output_tokens: 1000 });
-    assert.equal(ran, 10);
-    assert.equal(blocked, 15);
-    assert.equal(anthropic - beforeCalls, 40);
-    assert.equal(junkSql.rows.get(dayKey), 40);
-    assert.equal(junkSql.rows.get(monthKey), 35);
-    assert.equal(junkSql.rows.get(monthRefundKey(sub, now)), 5);
-    assert.equal(junkSql.rows.get(poolKey), 40 * unit);
+    assert.equal(ran, 25);
+    assert.equal(blocked, 0);
+    assert.equal(anthropic - beforeCalls, 100);
+    assert.equal(junkSql.rows.get(dayKey), 100);
+    assert.equal(junkSql.rows.get(poolKey), 100 * unit);
     assert.ok(junkSql.rows.get(poolKey) < 25e6);
-    assert.equal(junkSql.rows.get(dailySpendKey(sub, now)), 40 * unit);
 
     const fbSql = fakeSql();
     const fbLedger = new UsageLedger({ storage: { sql: fbSql } }, {});
@@ -427,18 +411,17 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     const capped = new UsageLedger({ storage: { sql: cappedSql } }, {});
     cappedSql.rows.set("seeded:spend", 1);
     cappedSql.rows.set("spend:free", 0);
-    cappedSql.rows.set(dailySpendKey(sub, now), 750000);
+    cappedSql.rows.set(poolKey, 25e6);
     const capBefore = anthropic;
     const capRes = await worker.fetch(new Request("https://gear-locker-api.example/lookup", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({ items: [{ id: "cap", name: "Pouch Cap", category: "Pouches" }] }),
-    }), { ...envFor(capped), FREE_DAILY_SPEND_CAP_USD: "0.75" });
+    }), { ...envFor(capped), FREE_SPEND_CAP_USD: "25" });
     const capBody = await capRes.json();
-    assert.equal(capRes.status, 429, JSON.stringify(capBody));
-    assert.match(capBody.error, /spending limit/);
+    assert.equal(capRes.status, 403, JSON.stringify(capBody));
+    assert.match(capBody.error, /Lookups are paused/);
     assert.equal(anthropic, capBefore);
-    assert.equal(cappedSql.rows.get(poolKey) || 0, 0);
 
     const freshSql = fakeSql();
     const fresh = new UsageLedger({ storage: { sql: freshSql } }, {});
@@ -468,9 +451,9 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     assert.ok(freshSql.rows.get(dailySpendKey(sub, now)) < 750000);
     const monthFull = await postFresh([{ id: "t11", name: "Typical 11", category: "Pouches" }]);
     const monthBody = await monthFull.json();
-    assert.equal(monthFull.status, 429);
-    assert.match(monthBody.error, /this month's lookups/);
-    assert.doesNotMatch(monthBody.error, /spending limit/);
+    assert.equal(monthFull.status, 200, JSON.stringify(monthBody));
+    assert.equal(monthBody.results.filter(r => r.ok).length, 1);
+    assert.doesNotMatch(monthBody.error || "", /this month's lookups|spending limit/);
 
     const heavySql = fakeSql();
     const heavy = new UsageLedger({ storage: { sql: heavySql } }, {});
@@ -497,10 +480,10 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
       body: JSON.stringify({ items: [{ id: "h5", name: "Heavy 5", category: "Pouches" }] }),
     }), heavyEnv);
     const againBody = await again.json();
-    assert.equal(again.status, 429, JSON.stringify(againBody));
-    assert.match(againBody.error, /Today's lookup spending limit is reached/);
-    assert.equal(heavySql.rows.get(dailySpendKey(sub, now)), 4 * heavyUnit);
-    assert.equal(anthropic - heavyBefore, 4);
+    assert.equal(again.status, 200, JSON.stringify(againBody));
+    assert.equal(againBody.results.filter(r => r.ok).length, 1);
+    assert.equal(heavySql.rows.get(dailySpendKey(sub, now)), 5 * heavyUnit);
+    assert.equal(anthropic - heavyBefore, 5);
     assert.equal(Math.floor(25e6 / lookupItemHoldMicro({})), 36);
 
     const cappedDay = dailySpendKey(sub, now);
@@ -524,18 +507,17 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
       const routeSql = fakeSql();
       const routeLedger = new UsageLedger({ storage: { sql: routeSql } }, {});
       routeSql.rows.set("seeded:spend", 1);
-      routeSql.rows.set(cappedDay, 2000000);
+      routeSql.rows.set(poolKey, 25e6);
       const before = anthropic;
       const res = await worker.fetch(new Request("https://gear-locker-api.example" + path, {
         method: "POST",
         headers: { authorization: "Bearer " + token, "content-type": "application/json" },
         body: JSON.stringify(body),
-      }), { ...envFor(routeLedger), FREE_DAILY_SPEND_CAP_USD: "0.75", ...extraEnv });
+      }), { ...envFor(routeLedger), FREE_SPEND_CAP_USD: "25", ...extraEnv });
       const out = await res.json();
-      assert.equal(res.status, 429, path + " " + JSON.stringify(out));
-      assert.match(out.error, /Today's lookup spending limit is reached/);
+      assert.equal(res.status, 403, path + " " + JSON.stringify(out));
+      assert.match(out.error, /Lookups are paused/);
       assert.equal(anthropic, before, path);
-      assert.equal(routeSql.rows.get(cappedDay), 2000000, path);
     }
 
     const hangSql = fakeSql();
@@ -642,7 +624,6 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
       body: "{}",
     }), {
       FIREBASE_SERVER_API_KEY: "server-key",
-      REVENUECAT_SECRET_API_KEY: "sk_test_secret_value",
       WATCH: {
         get: async () => null,
         put: async () => {},
@@ -655,13 +636,91 @@ test("one failed lookup is refunded, and a second batch in the same moment keeps
     assert.equal(deleted.status, 200, JSON.stringify(deletedBody));
     assert.equal(authDeletes, 1);
     assert.ok(Date.now() - started < 1000, "delete response waited " + (Date.now() - started));
-    assert.equal(jobs.length, 1);
-    await Promise.race([
-      Promise.all(jobs),
-      new Promise((resolve, reject) => setTimeout(() => reject(new Error("revenuecat delete did not finish")), 6000)),
-    ]);
-    assert.equal(rcAbort, true);
-    assert.ok(Date.now() - started < 6000);
+  } finally {
+    globalThis.fetch = orig;
+  }
+});
+
+test("a signed-in account can run market lookups on firearms, ammo, and magazines without a plan or category block", async () => {
+  clearJwksCache();
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pub = publicKey.export({ format: "jwk" });
+  const kid = "open-lookup";
+  const jwks = { keys: [{ kty: pub.kty, n: pub.n, e: pub.e, kid, alg: "RS256", use: "sig" }] };
+  const nowS = Math.floor(Date.now() / 1000);
+  const head = b64url(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
+  const pay = b64url(JSON.stringify({
+    aud: "gear-locker-c248c",
+    iss: "https://securetoken.google.com/gear-locker-c248c",
+    sub: "useropen",
+    email: "friend@example.com",
+    email_verified: true,
+    iat: nowS,
+    exp: nowS + 3600,
+  }));
+  const data = head + "." + pay;
+  const token = data + "." + b64url(crypto.sign("RSA-SHA256", Buffer.from(data), privateKey));
+  const orig = globalThis.fetch;
+  const prompts = [];
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("googleapis.com")) return new Response(JSON.stringify(jwks), { status: 200, headers: { "content-type": "application/json" } });
+    if (u.includes("api.anthropic.com")) {
+      prompts.push(String(opts && opts.body || ""));
+      const answer = JSON.stringify({
+        retailNew: 40, usedLow: 20, usedHigh: 30, value: 28, weightOz: 12,
+        priceNote: "GunBroker $40", weightNote: "maker spec",
+        sources: [{ label: "GunBroker", url: "https://www.gunbroker.com/item/1" }],
+      });
+      return new Response(JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: answer }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return orig(url, opts);
+  };
+  try {
+    const sql = fakeSql();
+    const ledger = new UsageLedger({ storage: { sql } }, {});
+    sql.rows.set("seeded:spend", 1);
+    sql.rows.set("spend:free", 0);
+    sql.rows.set(monthQuotaKey("useropen", new Date()), 40);
+    const env = {
+      ANTHROPIC_API_KEY: "test-key",
+      FREE_SPEND_CAP_USD: "25",
+      USAGE: { getByName: () => ledger },
+    };
+    const res = await worker.fetch(new Request("https://gear-locker-api.example/lookup", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ items: [
+        { id: "fa", name: "Ranger", category: "Firearms", arm: "FA" },
+        { id: "ammo", name: "Practice box", category: "Ammo" },
+        { id: "mag", name: "PMAG", category: "Magazines" },
+        { id: "trig", name: "Trigger", category: "Triggers & Parts" },
+      ] }),
+    }), env);
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.results.length, 4);
+    for (const row of body.results) {
+      assert.equal(row.ok, true, JSON.stringify(row));
+      assert.equal(row.retailNew, 40, row.id);
+      assert.equal(row.sources[0].url, "https://www.gunbroker.com/item/1", row.id);
+    }
+    assert.equal(prompts.some(p => /Do not look up a price/.test(p)), false);
+    const identify = await worker.fetch(new Request("https://gear-locker-api.example/identify", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ image: "aaaa", category: "Firearms", arm: "FA" }),
+    }), env);
+    assert.notEqual(identify.status, 403);
+    sql.rows.set(poolSpendKey(new Date()), 25e6);
+    const capped = await worker.fetch(new Request("https://gear-locker-api.example/lookup", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ items: [{ id: "cap", name: "Ranger", category: "Firearms" }] }),
+    }), env);
+    const cappedBody = await capped.json();
+    assert.equal(capped.status, 403, JSON.stringify(cappedBody));
+    assert.match(cappedBody.error, /Lookups are paused/);
   } finally {
     globalThis.fetch = orig;
   }
