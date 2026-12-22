@@ -71,6 +71,7 @@ async function syncFromDisk(){
 }
 async function persist(){
   mirror();
+  if(typeof stashPendingCloud==="function")stashPendingCloud();
   try{await pushCloudSoon()}catch{}
   if(typeof refreshSyncBanner==="function")refreshSyncBanner();
   if(!dir){$("status").textContent=cloudUser?"":"Saved on this device only.";return}

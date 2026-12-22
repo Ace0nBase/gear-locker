@@ -42,27 +42,23 @@ function refreshSyncBanner(){
   banner.hidden=!show;
   if(!show&&!cloudBannerTimer)cloudBannerTimer=setTimeout(()=>{cloudBannerTimer=null;refreshSyncBanner()},GearLogic.SYNC_BANNER_DELAY_MS);
 }
-function stashUnsyncedReload(){
-  if(!cloudUser)return;
-  try{
-    const collections=cloudCollections();
-    sessionStorage.setItem("gearLocker.unsyncedReload",JSON.stringify({uid:cloudUser.uid,collections:collections,kits:kits,at:Date.now()}));
-  }catch(e){}
+function stashPendingCloud(){
+  if(!cloudUser||signingOut||accountDeleting)return;
+  const stash=GearLogic.pendingCloudStash(cloudUser.uid,cloudCollections(),pushed,kits,kitsPushed,kitsMetaReady(),inflightWrites);
+  GearLogic.writePendingCloudStash(localStorage,cloudUser.uid,stash);
 }
+function stashUnsyncedReload(){stashPendingCloud()}
 function restoreUnsyncedReload(){
   if(!cloudUser)return;
-  try{
-    const raw=sessionStorage.getItem("gearLocker.unsyncedReload");
-    if(!raw)return;
-    sessionStorage.removeItem("gearLocker.unsyncedReload");
-    const saved=JSON.parse(raw);
-    if(!saved||saved.uid!==cloudUser.uid)return;
-    const collections=saved.collections||{};
-    if(Array.isArray(collections.items))all=merge(all,collections.items);
-    COLS.forEach(c=>{if(Array.isArray(collections[c]))db[c]=merge(db[c],collections[c])});
-    if(saved.kits&&typeof saved.kits==="object")kits=mergeKits(kits,saved.kits);
-    render();
-  }catch(e){}
+  const saved=GearLogic.readPendingCloudStash(localStorage,cloudUser.uid);
+  try{sessionStorage.removeItem("gearLocker.unsyncedReload")}catch(e){}
+  if(!saved)return;
+  const merged=GearLogic.applyPendingCloudStash(cloudCollections(),saved);
+  if(Array.isArray(merged.items))all=merged.items;
+  COLS.forEach(c=>{if(Array.isArray(merged[c]))db[c]=merged[c]});
+  if(saved.kits&&typeof saved.kits==="object")kits=mergeKits(kits,saved.kits);
+  render();
+  refreshCloudStatus();
 }
 function noteFirestoreStall(msg){
   if(!GearLogic.firestoreClientStalled(msg))return;
@@ -119,6 +115,8 @@ function watchCloudRecovery(){
   window.addEventListener("focus",recover);
   window.addEventListener("error",e=>noteFirestoreStall(e&& (e.message||e.error&&e.error.message)));
   window.addEventListener("unhandledrejection",e=>noteFirestoreStall(e&&e.reason&& (e.reason.message||e.reason)));
+  window.addEventListener("pagehide",()=>stashPendingCloud());
+  window.addEventListener("beforeunload",()=>stashPendingCloud());
 }
 function armCloudReadyWait(){
   clearTimeout(cloudReadyWaitTimer);
@@ -152,7 +150,7 @@ async function pushCloudBody(idList){
   const ops=[];
   CLOUD_COLS.forEach(c=>arrOf(c).forEach(r=>{if(only&&!only.has(r.id))return;const k=c+"/"+r.id;if(r.id&&pushed[k]!==r.updatedAt){ops.push([c,r]);pushed[k]=r.updatedAt}}));
   const kj=JSON.stringify(kits);const kitsChanged=kj!==kitsPushed;
-  if(!ops.length&&!kitsChanged){cloudSyncError="";clearCloudRetry();refreshCloudStatus();return}
+  if(!ops.length&&!kitsChanged){cloudSyncError="";clearCloudRetry();stashPendingCloud();refreshCloudStatus();return}
   var reported=false;
   var reportFail=e=>{if(reported)return;reported=true;ops.forEach(([c,r])=>delete pushed[c+"/"+r.id]);if(kitsChanged)kitsPushed="";cloudSyncError="Couldn't sync: "+((e&& (e.code||e.message))||"try again");setSync("off",cloudSyncError);scheduleCloudRetry()};
   try{
@@ -172,6 +170,7 @@ async function pushCloudBody(idList){
     }
     cloudSyncError="";
     clearCloudRetry();
+    stashPendingCloud();
     refreshCloudStatus();
   }catch(e){reportFail(e)}
 }
@@ -226,6 +225,7 @@ function subscribeCloud(){
       if(migrated)pushCloudSoon();
       if(first)maybeFirstPush();
       if(!snap.metadata.fromCache&&cloudUnsyncedNow())pushCloudSoon();
+      stashPendingCloud();
       refreshCloudStatus();
     },onCloudListenError));
   });
@@ -240,6 +240,7 @@ function subscribeCloud(){
     if(JSON.stringify(kits)!==before)onCloudChange();
     if(first)maybeFirstPush();
     if(d.metadata&&!d.metadata.fromCache&&cloudUnsyncedNow())pushCloudSoon();
+    stashPendingCloud();
     refreshCloudStatus();
   },onCloudListenError));
   cloudUnsubs.push(userRef().collection("meta").doc("categoryAnswers").onSnapshot(listen,d=>{
@@ -331,6 +332,7 @@ async function beginSignOut(forced){
     try{if(typeof window.__warboxDiscardImport==="function")window.__warboxDiscardImport()}catch{}
     cloudUnsubs.forEach(x=>x());cloudUnsubs=[];all=[];kits={};db=emptyDb();
     try{GearLogic.clearUserLocal(localStorage)}catch{}
+    try{GearLogic.clearPendingCloudStash(localStorage)}catch{}
     try{sessionStorage.removeItem("gearLocker.unsyncedReload")}catch{}
     try{render()}catch{}
     try{await GearLogic.settleOrTimeout(firebase.auth().signOut(),GearLogic.SIGN_OUT_WAIT_MS)}catch{}
@@ -477,7 +479,7 @@ async function startCloud(){
       return;
     }
     const switched=localStorage.getItem("gearLocker.uid")&&localStorage.getItem("gearLocker.uid")!==u.uid;
-    if(switched){try{if(typeof window.__warboxDiscardImport==="function")window.__warboxDiscardImport()}catch{}try{GearLogic.clearUserLocal(localStorage)}catch{};cloudUnsubs.forEach(x=>x());cloudUnsubs=[];fsdb=await openFirestore(true)}
+    if(switched){try{if(typeof window.__warboxDiscardImport==="function")window.__warboxDiscardImport()}catch{}try{GearLogic.clearUserLocal(localStorage)}catch{}try{GearLogic.clearPendingCloudStash(localStorage)}catch{}cloudUnsubs.forEach(x=>x());cloudUnsubs=[];fsdb=await openFirestore(true)}
     try{localStorage.setItem("gearLocker.uid",u.uid)}catch{}
     cloudUser=u;$("gate").hidden=true;$("acct").hidden=false;$("acctTxt").textContent=u.email;refreshVerify();syncKeepNote();setSync("","Connecting…");
     pushed={};firstLoad=true;
@@ -546,7 +548,7 @@ async function qaStorageCheckRun(){
   else toast("Storage check failed. Another account or a signed-out check was not blocked ("+otherCode+" / "+signedOutCode+").",6000);
 }
 }
-var APP_VERSION="61";try{document.getElementById("ver").textContent="v"+APP_VERSION}catch{}
+var APP_VERSION="62";try{document.getElementById("ver").textContent="v"+APP_VERSION}catch{}
 var swReloadPending=false;
 function showUpdateToast(){
   const el=$("toast");if(!el)return;
