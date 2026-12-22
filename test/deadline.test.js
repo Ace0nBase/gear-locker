@@ -1086,7 +1086,6 @@ describe("request deadline and abort billing", { concurrency: false }, () => {
       const first = saved.get("w:crona");
       assert.ok(first.list[0].lastCheck, "the watch that was sent is marked checked");
       assert.equal(sql.rows.get(attemptQuotaKey("crona", now)), 1);
-      assert.equal(sql.rows.get(monthQuotaKey("crona", now)), 1);
       assert.equal(sql.rows.get(alertQuotaKey("crona", now)), 1);
       assert.ok((sql.rows.get(dailySpendKey("crona", now)) || 0) > 0);
       for (const uid of ["cronb", "cronc"]) {

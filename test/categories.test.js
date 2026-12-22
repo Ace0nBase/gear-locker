@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
-  GEAR_CATEGORIES, LEGACY_STORAGE_CATEGORY, STORAGE_CATEGORY, PRICE_BACKSTOP, CATEGORY_HINTS,
+  GEAR_CATEGORIES, LEGACY_STORAGE_CATEGORY, STORAGE_CATEGORY, CATEGORY_HINTS,
   MAGAZINES_CATEGORY, LEGACY_MAGAZINES_CATEGORY, BELTS_CATEGORY, LEGACY_BELTS_CATEGORY, ARMOR_CATEGORY,
   saleRestricted, migrateCategoryName, migrateRecordCategories,
   settleLookup, settleDeal, keepManualPrice, stampManualPrices, countedValue, csvExportField, applyMarketPrices,
@@ -18,22 +18,22 @@ const priced = {
   sources: [{ label: "Shelf", url: "https://example.com/item" }],
 };
 
-test("Magazines and Triggers & Parts are weight-only, and the item name is not used", () => {
+test("Magazines and Triggers & Parts take prices and store links, and the item name is not used", () => {
   for (const category of ["Magazines", "MAGAZINES", LEGACY_MAGAZINES_CATEGORY, "magazines & belts", "Triggers & Parts", "TRIGGERS & PARTS"]) {
     const item = { category, name: "Garden clip", brand: "Acme", paid: 18 };
-    assert.equal(saleRestricted(item), true, category);
+    assert.equal(saleRestricted(item), false, category);
     const settled = settleLookup(item, priced);
-    assert.equal(settled.retailNew, null);
-    assert.equal(settled.usedLow, null);
-    assert.equal(settled.usedHigh, null);
-    assert.equal(settled.value, null);
-    assert.equal(settled.priceNote, "");
-    assert.deepEqual(settled.sources, []);
+    assert.equal(settled.retailNew, 40);
+    assert.equal(settled.usedLow, 20);
+    assert.equal(settled.usedHigh, 30);
+    assert.equal(settled.value, 28);
+    assert.equal(settled.priceNote, "Shelf $40");
+    assert.equal(settled.sources.length, 1);
     assert.equal(settled.weightOz, 12.5);
     const deal = settleDeal(item, { price: 12, where: "Shelf", url: "https://example.com/item", note: "in stock" });
-    assert.equal(deal.price, null);
-    assert.equal(deal.url, "");
-    assert.equal(deal.restricted, true);
+    assert.equal(deal.price, 12);
+    assert.equal(deal.url, "https://example.com/item");
+    assert.equal(deal.restricted, false);
   }
   assert.equal(saleRestricted({ category: "Misc", name: "bump stock" }), false);
   assert.equal(saleRestricted({ category: "Misc", name: "auto sear" }), false);
@@ -44,7 +44,7 @@ test("Magazines and Triggers & Parts are weight-only, and the item name is not u
   assert.equal(saleRestricted({ category: "Knives & Tools", name: "trigger" }), false);
 });
 
-test("a typed price and what I paid stay on a weight-only shelf", () => {
+test("a typed price and what I paid stay on every shelf", () => {
   for (const category of ["Magazines", "Magazines & Belts", "Triggers & Parts", "Firearms"]) {
     const typed = keepManualPrice({
       category, name: "Box", paid: 42, condition: "Good",
@@ -54,16 +54,16 @@ test("a typed price and what I paid stay on a weight-only shelf", () => {
     assert.equal(typed.retailNew, 80, category);
     assert.equal(typed.value, 70, category);
     assert.equal(typed.priceSource, "manual", category);
-    assert.equal(typed.link, "", category);
+    assert.equal(typed.link, "https://example.com/buy", category);
     assert.equal(countedValue(typed), 70, category);
     assert.equal(csvExportField(typed, "paid"), 42, category);
-    const market = keepManualPrice({
-      category, name: "Box", paid: 42, retailNew: 80, value: 70, priceSource: "market", valueSource: "market",
-    }, {});
+    const market = applyMarketPrices({
+      category, name: "Box", paid: 42, paidSource: "manual", retailNew: 80, value: 70, priceSource: "manual", valueSource: "manual",
+    }, priced, "2026-10-27");
     assert.equal(market.paid, 42, category);
-    assert.equal(market.retailNew, 0, category);
-    assert.equal(market.value, 0, category);
-    assert.equal(countedValue(market), 0, category);
+    assert.equal(market.retailNew, 80, category);
+    assert.equal(market.value, 70, category);
+    assert.equal(countedValue(market), 70, category);
     const stamped = stampManualPrices({ category, name: "Box", paid: 15, retailNew: 20, value: 18 }, null, { retail: true, value: true });
     assert.equal(stamped.paid, 15, category);
     assert.equal(stamped.priceSource, "manual", category);
@@ -90,8 +90,8 @@ test("Ammo Storage & Loaders keeps prices, including the old category name", () 
 });
 
 test("the magazine substring exemption is gone, so restriction follows the category", () => {
-  assert.equal(saleRestricted({ category: "Firearms magazines", name: "Box" }), true);
-  assert.equal(saleRestricted({ category: "Storage firearms", name: "Bin" }), true);
+  assert.equal(saleRestricted({ category: "Firearms magazines", name: "Box" }), false);
+  assert.equal(saleRestricted({ category: "Storage firearms", name: "Bin" }), false);
   assert.equal(saleRestricted({ category: "Magazine pouches", name: "Admin" }), false);
   assert.equal(saleRestricted({ category: "Pouches", name: "mag pouch" }), false);
 });
@@ -166,8 +166,8 @@ test("the old shelf keeps market data and does not move an item because of its n
   assert.equal(moved.records[0].category, "Magazines");
   assert.equal(magShelfPending(moved.records[0]), false);
   assert.equal(moved.records[0].paid, 12);
-  assert.equal(moved.records[0].link, "");
-  assert.equal(moved.records[0].priceSource, undefined);
+  assert.equal(moved.records[0].link, "https://example.com/can");
+  assert.equal(moved.records[0].priceSource, "market");
   assert.equal(moved.records[1].category, "Pouches");
   const allMoved = answerMagShelf([
     { id: "a", category: STORAGE_CATEGORY, migratedFromMagShelf: true, name: "One", paid: 1, priceSource: "market", retailNew: 5 },
@@ -201,11 +201,11 @@ test("old magazine and belt ids rename in place, and a rig moves only when the o
   assert.equal(legacyRestricted.records[0].name, "Practice box");
   assert.equal(legacyRestricted.records[0].retailNew, 40);
   assert.equal(legacyRestricted.records[0].value, 30);
-  assert.equal(saleRestricted(legacyRestricted.records[0]), true);
+  assert.equal(saleRestricted(legacyRestricted.records[0]), false);
   assert.equal(legacyRestricted.records[1].category, "Firearms");
   assert.equal(legacyRestricted.records[1].name, "Practice box");
   assert.equal(legacyRestricted.records[1].retailNew, 120);
-  assert.equal(saleRestricted(legacyRestricted.records[1]), true);
+  assert.equal(saleRestricted(legacyRestricted.records[1]), false);
   assert.equal(legacyRestricted.records[2].category, "Pouches");
   assert.equal(saleRestricted(legacyRestricted.records[2]), false);
   assert.equal(GEAR_CATEGORIES.includes("Ammo"), true);
@@ -236,11 +236,11 @@ test("old magazine and belt ids rename in place, and a rig moves only when the o
   assert.equal(out.records[2].migratedFromMagShelf, undefined);
   assert.equal(magazinesBeltPending(out.records[2]), true);
   assert.equal(beltRigPending(out.records[2]), false);
-  assert.equal(saleRestricted(out.records[2]), true);
+  assert.equal(saleRestricted(out.records[2]), false);
   assert.equal(out.records[2].paid, 80);
   assert.equal(out.records[2].retailNew, 90);
   assert.equal(out.records[2].priceSource, "manual");
-  assert.equal(out.records[2].value, 0);
+  assert.equal(out.records[2].value, 70);
   assert.equal(out.records[3].category, "Magazines");
   assert.equal(out.records[3].updatedAt, undefined);
   assert.equal(out.records[4].category, "Armor & Carriers");
@@ -292,18 +292,18 @@ test("old magazine and belt ids rename in place, and a rig moves only when the o
     sources: [{ label: "GunBroker", url: "https://www.gunbroker.com/item/1" }, { label: "Shop", url: "https://example.com/belt" }],
   });
   assert.equal(settled.retailNew, 160);
-  assert.equal(settled.sources.length, 1);
-  assert.equal(settled.sources[0].url, "https://example.com/belt");
-  assert.doesNotMatch(settled.priceNote, /gunbroker/i);
-  const blocked = settleLookup({ category: "Magazines", name: "PMAG 30" }, {
+  assert.equal(settled.sources.length, 2);
+  assert.equal(settled.sources[0].url, "https://www.gunbroker.com/item/1");
+  assert.match(settled.priceNote, /gunbroker/i);
+  const mag = settleLookup({ category: "Magazines", name: "PMAG 30" }, {
     retailNew: 18, value: 14, sources: [{ label: "GunBroker", url: "https://www.gunbroker.com/item/2" }], priceNote: "https://www.gunbroker.com/item/2",
   });
-  assert.equal(blocked.retailNew, null);
-  assert.deepEqual(blocked.sources, []);
-  assert.equal(blocked.priceNote, "");
+  assert.equal(mag.retailNew, 18);
+  assert.equal(mag.sources[0].url, "https://www.gunbroker.com/item/2");
+  assert.equal(mag.priceNote, "https://www.gunbroker.com/item/2");
 });
 
-test("moving a magazine shelf row clears auto prices and an old id does not undo the move", () => {
+test("moving a magazine shelf row keeps auto prices and an old id does not undo the move", () => {
   const stamp = "2026-10-27T12:00:00.000Z";
   const later = "2026-10-27T13:00:00.000Z";
   const sources = [{ label: "Amazon", url: "https://www.amazon.com/pmag" }];
@@ -323,17 +323,17 @@ test("moving a magazine shelf row clears auto prices and an old id does not undo
   assert.equal(pmag.category, "Magazines");
   assert.equal(magazinesBeltPending(pmag), true);
   assert.equal(pmag.paid, 14);
-  assert.equal(pmag.retailNew, 0);
-  assert.equal(pmag.value, 0);
-  assert.equal(pmag.priceSource, undefined);
-  assert.equal(pmag.link, "");
-  assert.deepEqual(pmag.marketSources, []);
-  assert.equal(pmag.deal, undefined);
-  assert.equal(pmag.target, undefined);
-  assert.equal(pmag.estPrice, undefined);
-  assert.equal(pmag.marketCheck, undefined);
-  assert.equal(pmag.priceNote, undefined);
-  assert.equal(countedValue(pmag), 0);
+  assert.equal(pmag.retailNew, 28);
+  assert.equal(pmag.value, 28);
+  assert.equal(pmag.priceSource, "market");
+  assert.equal(pmag.link, "https://www.amazon.com/pmag");
+  assert.deepEqual(pmag.marketSources, sources);
+  assert.equal(pmag.deal.price, 22);
+  assert.equal(pmag.target, 25);
+  assert.equal(pmag.estPrice, 28);
+  assert.equal(pmag.marketCheck, "done");
+  assert.equal(pmag.priceNote, "Amazon $28");
+  assert.equal(countedValue(pmag), 28);
   assert.equal(out.records[1].retailNew, 20);
   assert.equal(out.records[1].value, 18);
   assert.equal(out.records[1].paid, 16);
@@ -342,8 +342,8 @@ test("moving a magazine shelf row clears auto prices and an old id does not undo
   assert.equal(again.changed, false);
   assert.equal(again.records, out.records);
   const filled = applyMarketPrices(pmag, { retailNew: 40, value: 30, sources }, "2026-10-28");
-  assert.equal(filled.retailNew, 0);
-  assert.equal(filled.value, 0);
+  assert.equal(filled.retailNew, 40);
+  assert.equal(filled.value, 30);
   const moved = answerMagazinesBelt(out.records, "move-belts", "pmag", later);
   assert.equal(moved.records[0].category, "Belts");
   assert.equal(moved.records[0].movedAt, later);
@@ -363,7 +363,7 @@ test("moving a magazine shelf row clears auto prices and an old id does not undo
   ], "2026-10-27T16:00:00.000Z", book);
   assert.equal(revived.records[0].category, "Magazines");
   assert.equal(magazinesBeltPending(revived.records[0]), false);
-  assert.equal(revived.records[0].retailNew, 0);
+  assert.equal(revived.records[0].retailNew, 28);
   assert.equal(revived.records[0].paid, 14);
   const kept = keepMovedCategory(
     { id: "rig", category: "Belts & Rigs", name: "renamed on the old phone", updatedAt: "2026-10-27T18:00:00.000Z" },
@@ -384,9 +384,9 @@ test("moving a magazine shelf row clears auto prices and an old id does not undo
   assert.equal(reread.changed, false);
   assert.equal(reread.records[0].category, "Armor & Carriers");
   assert.equal(clearMagazineAutoPrices({ category: "Belts", retailNew: 80, paid: 70 }).retailNew, 80);
-  assert.equal(saleRestricted({ category: "Ammunition", name: "belted 5.56" }), true);
-  assert.equal(saleRestricted({ category: "Ammunition", name: "ammunition belt" }), true);
-  assert.equal(saleRestricted({ kind: "ammo", category: "Ammunition", name: "linked belt" }), true);
+  assert.equal(saleRestricted({ category: "Ammunition", name: "belted 5.56" }), false);
+  assert.equal(saleRestricted({ category: "Ammunition", name: "ammunition belt" }), false);
+  assert.equal(saleRestricted({ kind: "ammo", category: "Ammunition", name: "linked belt" }), false);
   assert.equal(GEAR_CATEGORIES.some(c => /linked/i.test(c)), false);
 });
 
@@ -591,13 +591,13 @@ test("every checklist slot accepts the old and new ids and scores like main", ()
   assert.equal(starterSlotScore(live.pistolmag, { name: "Glock pistol mag pouch", category: "Pouches", condition: "Good" }), 8);
 });
 
-test("photo ID is blocked for firearm records even when the armory opt-out is off", () => {
+test("photo ID works for firearm records when the armory opt-out is off", () => {
   const open = { category: "Pouches", name: "Admin pouch", arm: "" };
   assert.equal(photoIdBlocked(false, open), false);
   assert.equal(photoIdHardBlocked(open), false);
   assert.equal(photoIdBlockReason(false, open), "");
   assert.equal(photoIdBlocked(false, { category: "" }), false);
-  const blocked = [
+  const firearms = [
     { category: "Firearms", name: "Rifle" },
     { category: "Suppressors", name: "Tube" },
     { category: "Silencers", name: "Tube" },
@@ -607,11 +607,10 @@ test("photo ID is blocked for firearm records even when the armory opt-out is of
     { category: "Pouches", name: "Admin", arm: "FA" },
     { category: "Misc", name: "Tube", arm: "SU" },
   ];
-  for (const item of blocked) {
-    assert.equal(photoIdHardBlocked(item), true, JSON.stringify(item));
-    assert.equal(photoIdBlocked(false, item), true, JSON.stringify(item));
-    assert.equal(photoIdBlocked(true, item), true, JSON.stringify(item));
-    assert.equal(photoIdBlockReason(false, item), "Photo ID isn't available for this record.");
+  for (const item of firearms) {
+    assert.equal(photoIdHardBlocked(item), false, JSON.stringify(item));
+    assert.equal(photoIdBlocked(false, item), false, JSON.stringify(item));
+    assert.equal(photoIdBlockReason(false, item), "");
   }
   assert.equal(photoIdBlocked(false, { category: "Magazines", name: "PMAG" }), false);
   assert.equal(photoIdBlocked(false, { category: "Magazines & Belts", name: "PMAG" }), false);
@@ -621,11 +620,11 @@ test("photo ID is blocked for firearm records even when the armory opt-out is of
   assert.equal(photoIdBlockReason(true, { category: "Pouches", name: "Admin" }), "");
 });
 
-test("photo ID never offers a restricted category as a priced suggestion", () => {
+test("photo ID can suggest every current category", () => {
   const pricedCats = pricedPhotoCategories();
-  for (const name of ["Firearms", "Suppressors", "Magazines", "Magazines & Belts", "Triggers & Parts"]) {
-    assert.equal(pricedCats.includes(name), false, name);
-    assert.equal(photoIdSuggestion(name), "");
+  for (const name of ["Firearms", "Suppressors", "Magazines", "Triggers & Parts"]) {
+    assert.equal(pricedCats.includes(name), true, name);
+    assert.equal(photoIdSuggestion(name), name);
   }
   assert.equal(photoIdSuggestion("Pouches"), "Pouches");
   assert.equal(photoIdSuggestion("Ammo Storage & Loaders"), "Ammo Storage & Loaders");
@@ -649,24 +648,14 @@ test("photo ID never offers a restricted category as a priced suggestion", () =>
   assert.doesNotMatch(Object.values(CATEGORY_HINTS).join(" "), /Android|Desktop|\bPC\b|Edge/);
 });
 
-test("the price prompt backstop names magazines over 30 rounds, ammunition belts, and auto-fire devices", () => {
-  assert.match(PRICE_BACKSTOP, /magazine over 30 rounds/);
-  assert.match(PRICE_BACKSTOP, /an ammunition \(linked\) belt/);
-  assert.doesNotMatch(PRICE_BACKSTOP, /\ba belt\b/);
-  assert.match(PRICE_BACKSTOP, /auto-fire device/);
-  assert.match(PRICE_BACKSTOP, /bump stocks/);
-  assert.match(PRICE_BACKSTOP, /auto sears/);
-  assert.match(PRICE_BACKSTOP, /no price and no sources/);
-  assert.match(PRICE_BACKSTOP, /sources to \[\]/);
+test("the price prompt looks up every category and photo ID can name firearms", () => {
   const worker = fs.readFileSync(new URL("../api/worker.js", import.meta.url), "utf8");
   const core = fs.readFileSync(new URL("../js/core.js", import.meta.url), "utf8");
-  assert.match(worker, /\$\{PRICE_BACKSTOP\}/);
-  assert.match(worker, /photoIdHardBlocked\(subject\)/);
-  assert.match(worker, /Photo ID isn't available for this record/);
+  assert.doesNotMatch(worker, /PRICE_BACKSTOP/);
+  assert.doesNotMatch(worker, /photoIdHardBlocked\(subject\)/);
+  assert.doesNotMatch(worker, /Do not look up a price/);
   assert.match(worker, /photoIdSuggestion\(j\.category, CATS\)/);
   assert.match(worker, /pricedPhotoCategories\(CATS\)/);
-  assert.match(worker, /set category to ""/);
-  assert.ok(worker.indexOf("Do not look up a price") < worker.indexOf("${PRICE_BACKSTOP}"));
   assert.match(core, /GearLogic\.GEAR_CATEGORIES/);
   assert.match(core, /applyCategoryMigration/);
   assert.match(core, /migrateRecordCategories/);

@@ -62,7 +62,7 @@ test("shareItemFields drops serials, notes, location, and arm ids", () => {
   assert.equal(priced.value, 1);
   assert.equal(priced.serial, undefined);
   const stale = shareItemFields({ id: "g2", name: "Rifle", category: "Firearms", value: 400, priceSource: "market", paid: 9 }, "", true);
-  assert.equal(stale.value, 0);
+  assert.equal(stale.value, 400);
   assert.equal(stale.paid, 9);
 });
 
@@ -256,24 +256,24 @@ test("offline edits flush immediately and the local test page can cache itself",
   assert.equal(serviceWorkerAllowed({ protocol: "http:", hostname: "example.com" }, true), false);
 });
 
-test("price search skips firearm, suppressor, ammunition, and lower-receiver shelves", () => {
-  assert.equal(saleRestricted({ category: "Firearms", name: "North line" }), true);
-  assert.equal(saleRestricted({ category: "firearms", name: "North line" }), true);
-  assert.equal(saleRestricted({ category: "FIREARMS", name: "North line" }), true);
-  assert.equal(saleRestricted({ category: "Suppressors", name: "Tube" }), true);
-  assert.equal(saleRestricted({ category: "Ammunition", name: "Practice box" }), true);
-  assert.equal(saleRestricted({ category: "Ammo", name: "Practice box" }), true);
-  assert.equal(saleRestricted({ category: "Reloading", name: "Press" }), true);
-  assert.equal(saleRestricted({ category: "Lower receivers", name: "Widget" }), true);
-  assert.equal(saleRestricted({ category: "Frames", name: "Widget" }), true);
-  assert.equal(saleRestricted({ category: "Handguns", name: "Widget" }), true);
-  assert.equal(saleRestricted({ category: "Rifles", name: "Widget" }), true);
-  assert.equal(saleRestricted({ category: "Shotguns", name: "Widget" }), true);
-  assert.equal(saleRestricted({ category: "NFA", name: "Widget" }), true);
-  assert.equal(saleRestricted({ kind: "ammo", name: "Practice box" }), true);
-  assert.equal(saleRestricted({ tab: "ammo", category: "Misc", name: "Practice box" }), true);
-  assert.equal(saleRestricted({ category: "Pouches", name: "Admin pouch", arm: "FA" }), true);
-  assert.equal(saleRestricted({ category: "Misc", name: "Tube", arm: "SU" }), true);
+test("price search runs for firearm, suppressor, ammunition, and lower-receiver shelves", () => {
+  assert.equal(saleRestricted({ category: "Firearms", name: "North line" }), false);
+  assert.equal(saleRestricted({ category: "firearms", name: "North line" }), false);
+  assert.equal(saleRestricted({ category: "FIREARMS", name: "North line" }), false);
+  assert.equal(saleRestricted({ category: "Suppressors", name: "Tube" }), false);
+  assert.equal(saleRestricted({ category: "Ammunition", name: "Practice box" }), false);
+  assert.equal(saleRestricted({ category: "Ammo", name: "Practice box" }), false);
+  assert.equal(saleRestricted({ category: "Reloading", name: "Press" }), false);
+  assert.equal(saleRestricted({ category: "Lower receivers", name: "Widget" }), false);
+  assert.equal(saleRestricted({ category: "Frames", name: "Widget" }), false);
+  assert.equal(saleRestricted({ category: "Handguns", name: "Widget" }), false);
+  assert.equal(saleRestricted({ category: "Rifles", name: "Widget" }), false);
+  assert.equal(saleRestricted({ category: "Shotguns", name: "Widget" }), false);
+  assert.equal(saleRestricted({ category: "NFA", name: "Widget" }), false);
+  assert.equal(saleRestricted({ kind: "ammo", name: "Practice box" }), false);
+  assert.equal(saleRestricted({ tab: "ammo", category: "Misc", name: "Practice box" }), false);
+  assert.equal(saleRestricted({ category: "Pouches", name: "Admin pouch", arm: "FA" }), false);
+  assert.equal(saleRestricted({ category: "Misc", name: "Tube", arm: "SU" }), false);
   assert.equal(saleRestricted({ category: "Mags & Ammo Storage", name: "Ammo can" }), false);
   assert.equal(saleRestricted({ category: "Pouches", name: "Ammo pouch" }), false);
   assert.equal(saleRestricted({ category: "Misc", name: "Harbor HT-100" }), false);
@@ -285,15 +285,15 @@ test("price search skips firearm, suppressor, ammunition, and lower-receiver she
   assert.equal(saleRestricted(null), false);
 });
 
-test("a looked-up price on a restricted item is not an insured value", () => {
+test("a looked-up price on a firearm is an insured value", () => {
   const leftover = { category: "Firearms", name: "Rifle", value: 800, priceSource: "market", retailNew: 900, priceDate: "2026-01-01" };
-  assert.equal(countedValue(leftover), 0);
+  assert.equal(countedValue(leftover), 800);
   assert.equal(countedValue({ category: "Firearms", name: "Rifle", value: 800, valueSource: "manual" }), 800);
   assert.equal(countedValue({ category: "Pouches", name: "Admin pouch", value: 40, priceSource: "market" }), 40);
-  assert.equal(csvExportField(leftover, "retailNew"), "");
-  assert.equal(csvExportField(leftover, "priceSource"), "");
-  assert.equal(csvExportField(leftover, "priceDate"), "");
-  assert.equal(csvExportField(leftover, "value"), "");
+  assert.equal(csvExportField(leftover, "retailNew"), 900);
+  assert.equal(csvExportField(leftover, "priceSource"), "market");
+  assert.equal(csvExportField(leftover, "priceDate"), "2026-01-01");
+  assert.equal(csvExportField(leftover, "value"), 800);
   assert.equal(csvExportField({ category: "Firearms", name: "Rifle", value: 800, valueSource: "manual", retailNew: 1, priceSource: "manual", priceDate: "2026-01-01" }, "value"), 800);
   assert.equal(csvExportField({ category: "Pouches", name: "Admin pouch", retailNew: 50, priceSource: "market", priceDate: "2026-02-02" }, "retailNew"), 50);
 });
@@ -317,7 +317,7 @@ test("a restricted weight note drops store names, links, and prices", () => {
   assert.equal(publicWeightNote("picked up at a local retailer"), "");
   assert.equal(publicWeightNote("two point sling spec"), "two point sling spec");
   assert.equal(lookupAnswerRestricted({ priceNote: "four hundred dollars" }), false);
-  assert.equal(lookupAnswerRestricted({ priceNote: "GunBroker listing", sources: [{ label: "listing", url: "https://gunbroker.com/x" }] }), true);
+  assert.equal(lookupAnswerRestricted({ priceNote: "GunBroker listing", sources: [{ label: "listing", url: "https://gunbroker.com/x" }] }), false);
   assert.equal(lookupAnswerRestricted({ priceNote: "Typical pouch", sources: [{ label: "Local test shop", url: "https://example.com/gear" }] }), false);
   assert.equal(lookupAnswerRestricted({ priceNote: "REI $229.50, fits Glock 19", weightNote: "maker spec, 24 x 12 x 12 in", sources: [{ label: "REI", url: "https://www.rei.com/kywi-556" }] }), false);
   assert.equal(lookupAnswerRestricted({ priceNote: "Amazon $39 for 30mm rings", sources: [{ label: "OpticsPlanet", url: "https://www.opticsplanet.com/1-6x24.html" }] }), false);
@@ -380,6 +380,7 @@ test("never send Armory items blocks records and weapon-mounted gear, and photo 
   assert.equal(photoIdBlocked(true, { category: "Helmet & Head", name: "Headlamp" }), false);
   assert.equal(photoIdBlocked(true, { category: "Lights & Lasers", name: "Flashlight" }), false);
   assert.equal(photoIdBlocked(true, { category: "NVG & Optics", name: "Binoculars" }), false);
+  assert.equal(photoIdBlocked(false, { category: "Firearms", name: "Rifle" }), false);
   assert.equal(photoIdBlocked(true, { category: "Firearms", name: "Rifle" }), true);
   assert.equal(photoIdBlocked(true, onRifle), true);
 });

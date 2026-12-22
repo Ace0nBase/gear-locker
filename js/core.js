@@ -263,7 +263,7 @@ function render(){
       <span class="nm">${esc(i.name)}${i.nick?` <span class="tag">${esc(i.nick)}</span>`:""}<small>${esc([i.brand,i.color,i.category==="Firearms"?(i.caliber?i.caliber+" · ":"")+roundsFired(i.id).toLocaleString()+" rds":"",wtText(i)].filter(Boolean).join(" · "))}</small><small class="where">${esc(i.category)}${i.mountedOn&&itemById(i.mountedOn)?" · on "+esc(itemById(i.mountedOn).name):""}${onLoan(i.id)?" · on loan":""}</small>${i.lookupError&&!lookingUp.has(i.id)?`<small class="where">${esc(lookupFailMessage(i.lookupError))}</small>`:""}</span>
       <span class="meta">${esc(i.location||"—")}</span>
       <span class="cond ${esc(i.condition)}">${esc((i.condition||"").replace("-"," "))}</span>
-      <span class="val">${GearLogic.countedValue(i)?money(i.qty*GearLogic.countedValue(i)):"—"}${lookingUp.has(i.id)?`<span class="tag">looking up…</span>`:GearLogic.saleRestricted(i)||GearLogic.magShelfPending(i)?"":(i.marketCheck==="requested"&&!window.LOOKUP_URL)?`<span class="tag">check queued</span>`:i.priceSource==="market"?`<span class="tag">market</span>`:""}</span></button>`).join("")}</section>`}).join("");
+      <span class="val">${GearLogic.countedValue(i)?money(i.qty*GearLogic.countedValue(i)):"—"}${lookingUp.has(i.id)?`<span class="tag">looking up…</span>`:GearLogic.magShelfPending(i)?"":(i.marketCheck==="requested"&&!window.LOOKUP_URL)?`<span class="tag">check queued</span>`:i.priceSource==="market"?`<span class="tag">market</span>`:""}</span></button>`).join("")}</section>`}).join("");
 }
 
 /* ---------- pricing ---------- */
@@ -279,21 +279,14 @@ function restrictedValueShown(item){
   return item.valueSource==="manual"||+item.value>0;
 }
 function syncSaleFields(){
-  const restricted=GearLogic.saleRestricted(saleDraft());
   const retail=$("fRetail").closest(".f");if(retail)retail.hidden=false;
-  const lab=$("fVal").closest(".f")?.querySelector("label");if(lab)lab.textContent=restricted?"Insured value ($)":"Value each ($)";
-  $("fVal").placeholder=restricted?"What you insure it for":"Auto from retail";
-  if($("mktBtn")&&!lookingUp.has(editing?.id))$("mktBtn").textContent=restricted?"Look up weight":"Market check";
-  if(restricted&&!retailDirty&&!valueDirty){
-    if(!restrictedRetailShown(editing))$("fRetail").value="";
-    else if(editing&&$("fRetail").value==="")$("fRetail").value=editing.retailNew||"";
-    if(!restrictedValueShown(editing))$("fVal").value="";
-    else if(editing&&$("fVal").value==="")$("fVal").value=editing.value||"";
-  }else if(!restricted&&!retailDirty&&!valueDirty&&editing){
+  const lab=$("fVal").closest(".f")?.querySelector("label");if(lab)lab.textContent="Value each ($)";
+  $("fVal").placeholder="Auto from retail";
+  if($("mktBtn")&&!lookingUp.has(editing?.id))$("mktBtn").textContent="Market check";
+  if(!retailDirty&&!valueDirty&&editing){
     if($("fRetail").value===""&&editing.retailNew)$("fRetail").value=editing.retailNew;
     if($("fVal").value===""&&editing.value)$("fVal").value=editing.value;
   }
-  if(restricted)showPrice(editing||saleDraft());
   syncCatHint();
 }
 function syncCatHint(){
@@ -303,7 +296,6 @@ function syncCatHint(){
 }
 function autoValue(){
   if(valueDirty)return;
-  if(GearLogic.saleRestricted(saleDraft()))return;
   if(editing&&+editing.value>0)return;
   const r=parseFloat($("fRetail").value);
   if(r>0)$("fVal").value=Math.round(r*(FACTOR[$("fCond").value]??0.6));
@@ -312,17 +304,12 @@ $("fRetail").oninput=()=>{retailDirty=true;autoValue()};$("fCond").onchange=()=>
 ["fName","fBrand","fCat","fCal","fArm"].forEach(id=>{const el=$(id);if(!el)return;el.addEventListener("input",syncSaleFields);el.addEventListener("change",syncSaleFields)});
 $("fVal").oninput=()=>{valueDirty=true};
 function marketSourceText(item){
-  if(GearLogic.saleRestricted(item)||GearLogic.magShelfPending(item)||(item&&item.importId&&GearLogic.importRestricted(item)))return "";
+  if(GearLogic.magShelfPending(item)||(item&&item.importId&&GearLogic.importRestricted(item)))return "";
   const rows=GearLogic.stripGunMarketSources(item&&item.marketSources);
   return rows.map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.label||"source")}</a>`).join(" · ");
 }
 function showPrice(i){
   const out=$("priceOut");
-  if(i&&GearLogic.saleRestricted(i)){
-    if(lookingUp.has(i.id)){out.innerHTML=`<span class="tag">Looking up weight…</span><br>This does not search stores or prices.`;return}
-    out.textContent="Type the price and the insured value yourself. They are saved with the item. Look up weight does not search stores.";
-    return;
-  }
   if(i&&GearLogic.magShelfPending(i)){out.textContent="Prices and store links stay off until you answer the shelf question.";return}
   if(i&&lookingUp.has(i.id)){out.innerHTML=`<span class="tag">Looking up…</span><br>Checking eBay, TacSwap and store prices plus the weight.`;return}
   if(i?.marketCheck==="requested"&&!window.LOOKUP_URL){out.innerHTML=`<span class="tag">Market check queued</span><br>Real eBay, TacSwap and store prices fill in on the next check run.`;return}
@@ -337,14 +324,13 @@ var formFrom=null;
 function openForm(item){
   formFrom=item&&viewing&&!$("detail").hidden?item.id:null;
   $("detail").hidden=true;
-  const blocked=!!(item&&GearLogic.saleRestricted(item));
   editing=item||null;delArmed=false;retailDirty=false;valueDirty=false;
   $("formTitle").textContent=item?"Edit item":"Add item";
   $("fName").value=item?.name||"";$("fBrand").value=item?.brand||"";
   const cat=item? (GearLogic.migrateCategoryName(item.category)||item.category||"") : (filter!=="All"?filter:"Pouches");
   ensureCategoryOption(cat);$("fCat").value=cat;
   $("fQty").value=item?.qty??1;$("fColor").value=item?.color||"";$("fCond").value=item?.condition||"Good";
-  $("fRetail").value=!item?"":(blocked&&!restrictedRetailShown(item)?"":(item.retailNew||""));$("fVal").value=!item?"":(blocked&&!restrictedValueShown(item)?"":(item.value||""));$("fLoc").value=item?.location||"";$("fNotes").value=item?.notes||"";
+  $("fRetail").value=item?.retailNew||"";$("fVal").value=item?.value||"";$("fLoc").value=item?.location||"";$("fNotes").value=item?.notes||"";
   $("delBtn").hidden=!item;$("delBtn").className="btn ghost";$("delBtn").textContent="Delete";
   if(window.LOOKUP_URL){const busy=!!item&&lookingUp.has(item.id);$("mktBtn").disabled=busy;$("mktBtn").textContent=busy?"Looking up…":"Market check"}else{$("mktBtn").disabled=item?.marketCheck==="requested";$("mktBtn").textContent=item?.marketCheck==="requested"?"Check queued":"Market check"}
   $("fMount").innerHTML=mountOpts(item?.id);$("fMount").value=item?.mountedOn||"";
@@ -416,7 +402,6 @@ $("delBtn").onclick=async()=>{
   closeForm();formFrom=null;viewing=null;$("detail").hidden=true;syncLock();render();await persist();toast("Deleted");
 };
 if(!window.LOOKUP_URL){$("mktBtn").onclick=async()=>{
-  if(GearLogic.saleRestricted(saleDraft())){toast("Weight lookup needs a connection");return}
   const rec=await saveCurrent({marketCheck:"requested",marketCheckAt:now()});if(!rec)return;
   editing=rec;$("mktBtn").disabled=true;$("mktBtn").textContent="Check queued";showPrice(rec);
   toast(dir?"Market check queued":"Queued. Choose your folder so the check can find it.");

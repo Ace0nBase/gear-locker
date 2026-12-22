@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { iphoneCopyHits } from "../scripts/cap-www.mjs";
 
 const read = p => fs.readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const html = read("index.html");
@@ -36,9 +35,9 @@ test("published files do not contain a personal name or a retired product name",
   assert.match(manifest, /"short_name": "War Box"/);
   assert.match(read("README.md"), /support@getwarbox\.com/);
   assert.match(read("README.md"), /Six Ridge Labs LLC/);
-  assert.match(read("README.md"), /com\.sixridgelabs\.warbox/);
-  assert.match(read("README.md"), /iPhone and Android/);
-  assert.match(read("README.md"), /in-app text does not name other platforms/);
+  assert.match(read("README.md"), /web app and PWA/);
+  assert.doesNotMatch(read("README.md"), /com\.sixridgelabs\.warbox/);
+  assert.doesNotMatch(read("README.md"), /Capacitor/);
   assert.doesNotMatch(html, /Gear Locker|Arms Room/);
   assert.doesNotMatch(manifest, /Gear Locker|Arms Room/);
   assert.match(read("js/records.js"), /\["arms","Armory"\]/);
@@ -50,66 +49,32 @@ test("published files do not contain a personal name or a retired product name",
   assert.deepEqual(emails.filter(e => !allowed.has(e.toLowerCase())), []);
 });
 
-test("sign-out clears this device, the app is version 58, and the service worker cache is version 58", () => {
+test("sign-out clears this device, the app is version 59, and the service worker cache is version 59", () => {
   assert.match(appJs, /GearLogic\.clearUserLocal/);
   assert.match(appJs, /pinLengthOk/);
   assert.match(appJs, /shareItemFields/);
   assert.match(appJs, /notes:""/);
-  assert.match(sw, /war-box-v58/);
+  assert.match(sw, /war-box-v59/);
   assert.match(sw, /skip-waiting/);
-  assert.match(read("js/cloud.js"), /APP_VERSION="58"/);
+  assert.match(read("js/cloud.js"), /APP_VERSION="59"/);
   assert.match(read("js/cloud.js"), /function markLookupError/);
   assert.match(read("js/core.js"), /i\.lookupError&&!lookingUp\.has\(i\.id\)/);
   assert.match(read("js/cloud.js"), /textContent="v"\+APP_VERSION/);
-  assert.match(read("js/cloud.js"), /inNativeShell/);
-  assert.match(read("js/cloud.js"), /!inNativeShell\(\)/);
-  assert.match(sw, /js\/billing\.js/);
-  assert.match(html, /js\/billing\.js/);
-  assert.doesNotMatch(read("js/billing.js"), /\bAndroid\b|\bDesktop\b|\bPC\b|\bEdge\b/);
+  assert.doesNotMatch(read("js/cloud.js"), /inNativeShell/);
+  assert.doesNotMatch(sw, /js\/billing\.js/);
+  assert.doesNotMatch(html, /js\/billing\.js/);
   assert.doesNotMatch(read("js/core.js"), /folder on this computer/);
   assert.match(read("js/core.js"), /folder you choose/);
   assert.doesNotMatch(read("js/import-ui.js"), /Windows-1252|Mac Roman/);
   assert.match(read("js/import-ui.js"), /Western European/);
   assert.match(read("js/import-ui.js"), /encodingLabel/);
-  assert.doesNotMatch(read("ios/App/App/Info.plist"), /\bAndroid\b|\bDesktop\b|\bPC\b|\bEdge\b/);
-  assert.doesNotMatch(read("js/billing.js"), /FIREBASE_SA_JSON|sk_|appl_|goog_/);
-  assert.match(read("js/billing.js"), /warbox_pro/);
-  assert.match(read("js/billing.js"), /warbox_armory/);
-  assert.match(read("js/billing.js"), /warbox_lookups_100/);
-  assert.match(read("js/billing.js"), /includes a \$\{trial\}-day trial\. Armory is/);
-  assert.match(read("js/billing.js"), /https:\/\/getwarbox\.com\/terms/);
-  assert.match(read("js/billing.js"), /https:\/\/getwarbox\.com\/privacy/);
-  assert.match(read("js/billing.js"), /Terms of Use/);
-  assert.match(read("js/billing.js"), /Privacy Policy/);
-  assert.match(read("js/billing.js"), /Subscriptions renew automatically unless cancelled at least 24 hours before the end of the current period/);
-  assert.match(read("js/billing.js"), /your App Store account settings/);
-  assert.match(read("js/billing.js"), /Restore Purchases/);
-  assert.match(read("js/billing.js"), /per month/);
-  assert.match(read("js/billing.js"), /per year/);
-  assert.equal(iphoneCopyHits(read("js/billing.js")).length, 0);
-  assert.match(read("README.md"), /Firebase Auth authorized domain: `warbox\.local`/);
-  assert.match(read("README.md"), /capacitor:\/\/warbox\.local\/\*/);
-  assert.match(read("README.md"), /https:\/\/warbox\.local\/\*/);
-  const catalog = JSON.parse(read("billing/products.json"));
-  assert.equal(catalog.appId, "com.sixridgelabs.warbox");
-  assert.equal(catalog.entitlements.pro.productId, "warbox_pro");
-  assert.equal(catalog.entitlements.pro.trialDays, 7);
-  assert.equal(catalog.entitlements.armory.productId, "warbox_armory");
-  assert.equal(catalog.entitlements.armory.trialDays, 0);
-  assert.equal(catalog.consumables.warbox_lookups_100.lookups, 100);
-  const cap = JSON.parse(read("capacitor.config.json"));
-  assert.equal(cap.appId, "com.sixridgelabs.warbox");
-  assert.equal(cap.webDir, "www");
-  assert.equal(cap.server.hostname, "warbox.local");
-  assert.equal(cap.server.androidScheme, "https");
-  assert.match(read("api/worker.js"), /\/account\/plan/);
-  assert.match(read("api/worker.js"), /resolveBilling/);
-  assert.match(read("api/worker.js"), /REVENUECAT_SECRET_API_KEY/);
-  assert.doesNotMatch(read("api/wrangler.toml"), /REVENUECAT_SECRET_API_KEY\s*=/);
-  assert.match(read("README.md"), /REVENUECAT_SECRET_API_KEY/);
-  assert.match(read("README.md"), /warbox_lookups_100/);
-  assert.doesNotMatch(read("config.billing.example.js"), /sk_|appl_|goog_/);
-  assert.match(read("js/cloud.js"), /this month's lookups/);
+  assert.doesNotMatch(read("api/worker.js"), /\/account\/plan/);
+  assert.doesNotMatch(read("api/worker.js"), /resolveBilling/);
+  assert.doesNotMatch(read("api/worker.js"), /REVENUECAT_SECRET_API_KEY/);
+  assert.doesNotMatch(read("api/wrangler.toml"), /REVENUECAT_SECRET_API_KEY/);
+  assert.doesNotMatch(read("README.md"), /REVENUECAT_SECRET_API_KEY/);
+  assert.doesNotMatch(read("README.md"), /warbox_lookups_100/);
+  assert.doesNotMatch(read("js/cloud.js"), /this month's lookups/);
   assert.match(sw, /caches\.delete/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(manifest, /maskable-512\.png/);
@@ -144,7 +109,7 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.match(read("js/security.js"), /gearLocker\.offline/);
   assert.doesNotMatch(read("js/comms.js"), /Buy this|Buy cheapest|tbm=shop|google\.com\/search|\/ammo|Cheapest similar|Check all prices/);
   assert.doesNotMatch(read("js/social.js"), /<a href="\$\{esc\(d\.url\)\}/);
-  assert.match(read("js/core.js"), /GearLogic\.saleRestricted\(item\)/);
+  assert.doesNotMatch(read("js/core.js"), /GearLogic\.saleRestricted\(item\)/);
   assert.match(read("js/core.js"), /GearLogic\.csvExportField/);
   assert.match(read("js/core.js"), /GearLogic\.countedValue/);
   assert.match(read("js/core.js"), /GearLogic\.localDay/);
@@ -159,20 +124,20 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.match(read("js/core.js"), /lookupPlan\(i\)\.price/);
   assert.match(read("js/core.js"), /\$\("fVal"\)\.oninput=\(\)=>\{valueDirty=true\}/);
   assert.doesNotMatch(read("js/core.js"), /valueDirty=\$\("fVal"\)\.value!==""/);
-  assert.match(read("js/core.js"), /saleRestricted\(saleDraft\(\)\)\)return/);
+  assert.doesNotMatch(read("js/core.js"), /saleRestricted\(saleDraft\(\)\)\)return/);
   assert.match(read("js/social.js"), /stripGunMarketText\(best\.note\)/);
   assert.match(read("js/cloud.js"), /stripGunMarketSources/);
   assert.match(read("js/core.js"), /retail\.hidden=false/);
-  assert.match(read("js/social.js"), /gunMarketUrl/);
+  assert.doesNotMatch(read("js/social.js"), /gunMarketUrl/);
   assert.match(read("api/worker.js"), /pickModelAnswer/);
   assert.doesNotMatch(read("js/cloud.js"), /modelRestricted/);
   assert.doesNotMatch(read("js/core.js"), /modelRestricted/);
   assert.doesNotMatch(read("js/social.js"), /modelRestricted/);
   assert.doesNotMatch(read("api/worker.js"), /normalizeGearLabel/);
-  assert.match(read("js/social.js"), /!GearLogic\.saleRestricted\(w\)&&w\.deal/);
+  assert.doesNotMatch(read("js/social.js"), /saleRestricted\(w\)/);
   assert.match(read("js/security.js"), /caliber, load, and Armory type/);
   assert.match(read("js/security.js"), /Headlamps, flashlights, and binoculars still look up/);
-  assert.match(read("js/security.js"), /Firearms, suppressors, frames, ammunition, Magazines, and Triggers &amp; Parts get a weight-only lookup with no prices or stores/);
+  assert.doesNotMatch(read("js/security.js"), /weight-only lookup with no prices or stores/);
   assert.match(read("js/security.js"), /gear mounted on a weapon/);
   assert.match(read("js/comms.js"), /<span>I paid<\/span>/);
   assert.match(read("js/comms.js"), /GearLogic\.csvCell/);
@@ -237,9 +202,9 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.match(read("js/logic.js"), /movedAt/);
   assert.match(read("js/comms.js"), /GearLogic\.radioTxLabel/);
   assert.match(read("css/app.css"), /\.apShot\[hidden\]\{display:none\}/);
-  assert.match(read("api/worker.js"), /publicWeightNote/);
+  assert.doesNotMatch(read("api/worker.js"), /publicWeightNote/);
   assert.match(read("js/cloud.js"), /marketSourceText\(i\)/);
-  assert.match(read("js/cloud.js"), /weightOnly/);
+  assert.doesNotMatch(read("js/cloud.js"), /weightOnly/);
   assert.doesNotMatch(read("js/cloud.js"), /links\.map\(s=>`<a href=/);
   assert.match(read("api/worker.js"), /Ammo price search is turned off/);
   assert.doesNotMatch(read("api/worker.js"), /AmmoSeek|function ammoLookup/);
@@ -338,8 +303,8 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.match(read("index.html"), /aria-label="Settings"/);
   assert.match(read("README.md"), /BETA_ONLY/);
   assert.match(read("README.md"), /FREE_SPEND_CAP_USD/);
-  assert.match(read("README.md"), /FREE_DAILY_SPEND_CAP_USD/);
-  assert.match(read("api/worker.js"), /FREE_DAILY_SPEND_CAP_USD:\s*"0\.75"/);
+  assert.doesNotMatch(read("README.md"), /FREE_DAILY_SPEND_CAP_USD/);
+  assert.doesNotMatch(read("api/worker.js"), /FREE_DAILY_SPEND_CAP_USD/);
   assert.match(read("js/core.js"), /spending limit/);
   assert.match(read("js/logic.js"), /Today's lookup spending limit is reached/);
   const runLookups = read("js/cloud.js");
@@ -356,7 +321,7 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.doesNotMatch(runBody.slice(runBody.indexOf("const lookupStop"), runBody.indexOf("const spendStop")), /moment/);
   assert.doesNotMatch(forEach, /spendStop/);
   assert.match(catchBody, /spendStop/);
-  assert.match(read("README.md"), /REVIEW_EMAILS/);
+  assert.doesNotMatch(read("README.md"), /REVIEW_EMAILS/);
   assert.match(read("README.md"), /FIREBASE_SERVER_API_KEY/);
   assert.doesNotMatch(read("README.md"), /FIREBASE_API_KEY/);
   assert.doesNotMatch(read("README.md"), /AIza/);
@@ -388,7 +353,7 @@ test("user-facing copy and docs avoid belted and linked ammo phrases", () => {
   const withoutComments = src => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
   const literals = src => (withoutComments(src).match(/`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g) || []).join("\n");
   const withoutAiPrompts = (file, src) => {
-    if (file === "js/logic.js") return src.replace(/export const PRICE_BACKSTOP =[\s\S]*?;/, "");
+    if (file === "js/logic.js") return src;
     if (file === "api/worker.js") return src
       .replace(/function prompt\(it\) \{[\s\S]*?\n\}\nconst textOf/, "const textOf")
       .replace(/const ask = `[\s\S]*?`;\n  let r;\n  try \{\n    r = await modelFetch/, "r = await modelFetch")
@@ -407,10 +372,8 @@ test("user-facing copy and docs avoid belted and linked ammo phrases", () => {
   assert.doesNotMatch(read("README.md"), banned);
   for (const sample of ["belted", "Belted ammunition stays on Ammunition", "linked ammunition", "a linked belt", "ammunition belt", "ammo belt", "belt-fed", "linked ammo"]) assert.match(sample, banned);
   for (const sample of ["Unlinked", "Linked radios", "battle belt", "store link"]) assert.doesNotMatch(sample, banned);
-  assert.match(logicSrc, /an ammunition \(linked\) belt/);
-  assert.doesNotMatch(logic, /an ammunition \(linked\) belt/);
-  assert.match(workerSrc, /ammunition belt/);
-  assert.doesNotMatch(worker, /ammunition belt/);
+  assert.doesNotMatch(logicSrc, /an ammunition \(linked\) belt/);
+  assert.doesNotMatch(workerSrc, /ammunition belt/);
   const shot = new URL("../design/appstore-shots/scripts/seed-data.mjs", import.meta.url);
   if (fs.existsSync(shot)) assert.doesNotMatch(fs.readFileSync(shot, "utf8"), /Belts & Rigs/);
 });
@@ -426,11 +389,10 @@ test("production config stays on the live project and the default alias does not
   assert.equal(fs.existsSync(new URL("../apple-touch-icon.png", import.meta.url)), true);
 });
 
-test("the iPhone copy gate catches platform names in any case", () => {
-  for (const sample of ["Android", "android", "Desktops", "Edge", "PCs", "PC", "Windows", "Chromebook", "Google Play", "Mac Roman", "macOS"]) {
-    assert.ok(iphoneCopyHits(sample).length > 0, sample);
-  }
-  for (const sample of ["MacIntel", "windows-1252", "\"mac\"", "Western European", "Roman", "folder you choose", "12 pcs", "/iphone|ipad|android/i"]) {
-    assert.equal(iphoneCopyHits(sample).length, 0, sample);
-  }
+test("the repo no longer ships a store shell or an iPhone copy gate", () => {
+  assert.equal(fs.existsSync(new URL("../scripts/cap-www.mjs", import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL("../capacitor.config.json", import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL("../js/billing.js", import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL("../ios", import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL("../android", import.meta.url)), false);
 });

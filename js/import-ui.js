@@ -1,9 +1,8 @@
 // On-device import screen. File bytes stay in memory until this sheet closes.
-import { saleRestricted } from "./logic.js";
 import {
   FIELD_LABELS, LIMITS, confidenceLabel, headerHash, loadMaps, mapColumns,
   maskSerial, serialAriaLabel, planImport, readImportFile, rememberMap, summaryLine, undoImportState,
-  missingImportIds, typeColumnIsGun,
+  missingImportIds,
   changedAfterImport, escapeSaveReport, loadHistory, saveHistory, activeUndoEntry, countPlan, chunk, WRITE_BATCH,
 } from "./import-engine.js";
 
@@ -1208,12 +1207,6 @@ function onChange(event) {
     if (!value) return;
     const plan = currentPlan();
     const needs = plan.rows.filter(row => row && row.target === "needs");
-    const priced = !saleRestricted({ category: value });
-    const gunType = priced && needs.some(row => typeColumnIsGun(row.sourceType));
-    if (gunType && !window.confirm("Some rows have a gun type in the type column. Put them on a priced shelf anyway?")) {
-      paint();
-      return;
-    }
     needs.forEach(row => {
       S.rowCategories[row.table] = S.rowCategories[row.table] || {};
       S.rowCategories[row.table][row.row] = value;

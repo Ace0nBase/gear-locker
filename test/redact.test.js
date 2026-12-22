@@ -218,7 +218,8 @@ test("a missing service account leaves the redaction job queued", async () => {
   resetFirestoreTokenCache();
   const kv = memKv();
   const env = { WATCH: kv, EMAIL_HMAC_KEY: "hold-key", FIREBASE_PROJECT: "demo" };
-  await enqueueRedaction(env, "abc", "A@B.co", "2026-10-27T00:00:00.000Z", { email_verified: true });
+  const queuedAt = new Date().toISOString();
+  await enqueueRedaction(env, "abc", "A@B.co", queuedAt, { email_verified: true });
   const job = await kv.get("redact:abc");
   assert.equal(JSON.parse(job).email, "a@b.co");
   assert.equal(JSON.parse(job).phase, "loans");
@@ -230,6 +231,7 @@ test("a missing service account leaves the redaction job queued", async () => {
   await runQueuedRedactions(env, async () => { tokenCalls += 1; throw new Error("no network"); });
   assert.equal(tokenCalls, 0);
   assert.equal(await kv.get("redact:abc"), job);
+  assert.equal(JSON.parse(job).at, queuedAt);
   await releaseEmailHold(env, { email: "a@b.co", email_verified: true });
   assert.equal(await kv.get("redact:abc"), null);
   assert.equal(await kv.get(holdKey), null);
