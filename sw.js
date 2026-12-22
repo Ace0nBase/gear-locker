@@ -1,5 +1,5 @@
 // Offline cache: keeps the app itself available with no signal. Your gear data syncs separately through Firebase.
-const CACHE = "war-box-v59";
+const CACHE = "war-box-v60";
 const SHELL = [
   "./",
   "./index.html",
@@ -32,6 +32,7 @@ const SHELL = [
   "./favicon.svg",
   "./favicon-32.png",
   "./favicon-16.png",
+  "./favicon.ico",
 ];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); });
 self.addEventListener("message", e => { if (e.data && e.data.type === "skip-waiting") self.skipWaiting(); });

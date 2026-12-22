@@ -49,14 +49,14 @@ test("published files do not contain a personal name or a retired product name",
   assert.deepEqual(emails.filter(e => !allowed.has(e.toLowerCase())), []);
 });
 
-test("sign-out clears this device, the app is version 59, and the service worker cache is version 59", () => {
+test("sign-out clears this device, the app is version 60, and the service worker cache is version 60", () => {
   assert.match(appJs, /GearLogic\.clearUserLocal/);
   assert.match(appJs, /pinLengthOk/);
   assert.match(appJs, /shareItemFields/);
   assert.match(appJs, /notes:""/);
-  assert.match(sw, /war-box-v59/);
+  assert.match(sw, /war-box-v60/);
   assert.match(sw, /skip-waiting/);
-  assert.match(read("js/cloud.js"), /APP_VERSION="59"/);
+  assert.match(read("js/cloud.js"), /APP_VERSION="60"/);
   assert.match(read("js/cloud.js"), /function markLookupError/);
   assert.match(read("js/core.js"), /i\.lookupError&&!lookingUp\.has\(i\.id\)/);
   assert.match(read("js/cloud.js"), /textContent="v"\+APP_VERSION/);
@@ -386,7 +386,19 @@ test("production config stays on the live project and the default alias does not
   assert.equal(fs.existsSync(new URL("../maskable-512.png", import.meta.url)), true);
   assert.equal(fs.existsSync(new URL("../icon-192.png", import.meta.url)), true);
   assert.equal(fs.existsSync(new URL("../favicon.svg", import.meta.url)), true);
+  assert.equal(fs.existsSync(new URL("../favicon.ico", import.meta.url)), true);
   assert.equal(fs.existsSync(new URL("../apple-touch-icon.png", import.meta.url)), true);
+  assert.match(html, /rel="icon" href="favicon\.ico" sizes="any"/);
+  assert.match(html, /rel="icon" href="favicon\.svg" type="image\/svg\+xml"/);
+  assert.match(html, /rel="apple-touch-icon" href="apple-touch-icon\.png"/);
+  assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
+  assert.match(sw, /\.\/favicon\.ico/);
+  const ico = fs.readFileSync(new URL("../favicon.ico", import.meta.url));
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.equal(ico.readUInt16LE(4), 3);
+  const sizes = [0, 1, 2].map(i => [ico[6 + i * 16] || 256, ico[7 + i * 16] || 256]);
+  assert.deepEqual(sizes, [[16, 16], [32, 32], [48, 48]]);
 });
 
 test("the repo no longer ships a store shell or an iPhone copy gate", () => {
