@@ -26,6 +26,8 @@ button{font:inherit;cursor:pointer}
 .btn:focus-visible,input:focus-visible,select:focus-visible,.chip:focus-visible,.row:focus-visible{outline:2px solid var(--coyote);outline-offset:2px}
 .banner{background:var(--warn-bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
 .banner p{margin:0;flex:1 1 320px}
+#syncBanner{border-color:var(--danger);background:var(--warn-bg)}
+#syncBanner p{font-weight:600}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 .stat{padding:14px 16px;border-left:1px solid var(--line);min-width:0}
 .stat:first-child{border-left:0}

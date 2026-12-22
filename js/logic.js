@@ -2115,8 +2115,97 @@ export function settleOrTimeout(promise, ms) {
   });
 }
 
-export function signOutConfirmNeeded(settled) {
-  return settled === false;
+export function signOutConfirmNeeded(settled, unsynced) {
+  return settled === false || unsynced === true;
+}
+
+export const CLOUD_RETRY_MS = 2000;
+export const CLOUD_RETRY_MAX_MS = 15000;
+export const SIGN_OUT_PUSH_MS = 4000;
+export const SIGN_OUT_CLEAR_MS = 2500;
+export const CLOUD_COMMIT_MS = 12000;
+export const CLOUD_READY_WAIT_MS = 8000;
+
+export function cloudReadyNeed(colCount) {
+  return (Number(colCount) || 0) + 1;
+}
+
+export function cloudIsReady(readySize, colCount) {
+  return (Number(readySize) || 0) >= cloudReadyNeed(colCount);
+}
+
+export function rowSyncKey(col, id) {
+  return String(col || "") + "/" + String(id || "");
+}
+
+export function unsyncedCloudRows(collections, pushed) {
+  const out = [];
+  const seen = pushed && typeof pushed === "object" ? pushed : {};
+  Object.keys(collections || {}).forEach(col => {
+    (collections[col] || []).forEach(row => {
+      if (!row || !row.id) return;
+      if (seen[rowSyncKey(col, row.id)] !== row.updatedAt) out.push({ col, id: row.id, updatedAt: row.updatedAt || "" });
+    });
+  });
+  return out;
+}
+
+export function kitsUnsynced(kits, kitsPushed, kitsReady) {
+  if (!kitsReady && (kitsPushed == null || kitsPushed === "")) return false;
+  return JSON.stringify(kits || {}) !== String(kitsPushed == null ? "" : kitsPushed);
+}
+
+export function hasUnsyncedCloudChanges(collections, pushed, kits, kitsPushed, kitsReady) {
+  return unsyncedCloudRows(collections, pushed).length > 0 || kitsUnsynced(kits, kitsPushed, kitsReady);
+}
+
+export function cloudRetryDelay(attempt) {
+  const n = Math.max(0, Number(attempt) || 0);
+  return Math.min(CLOUD_RETRY_MAX_MS, CLOUD_RETRY_MS * (2 ** Math.min(n, 4)));
+}
+
+export function shouldRetryCloudPush(state) {
+  const s = state || {};
+  if (s.accountDeleting || s.signingOut || !s.signedIn) return false;
+  return !!(s.unsynced || s.pendingWrites || s.syncError || !s.ready);
+}
+
+export function remoteMarksPushed(localUpdatedAt, remoteUpdatedAt) {
+  if (localUpdatedAt == null || localUpdatedAt === "") return true;
+  return String(localUpdatedAt) === String(remoteUpdatedAt || "");
+}
+
+export function syncBannerModel(state) {
+  const s = state || {};
+  const hidden = { show: false, tone: "", text: "", retry: false, exportBackup: false };
+  if (!s.signedIn || s.accountDeleting) return hidden;
+  const unsynced = !!s.unsynced;
+  const pending = !!s.pendingWrites;
+  const error = !!s.syncError;
+  const notReady = !s.ready;
+  if (!unsynced && !pending && !error && !(notReady && s.hasLocalRows && s.readyWaited)) return hidden;
+  let text = "Changes on this device are not saved to your account yet. Retry sync, or export a backup before clearing site data or signing out.";
+  if (error) text = "Sync failed. Your latest changes may only be on this device. Retry sync, or export a backup before clearing site data or signing out.";
+  else if (s.online === false || s.fromCache) text = "War Box cannot confirm these changes reached your account. They stay on this device until sync succeeds. Retry sync, or export a backup before clearing site data or signing out.";
+  else if (notReady) text = "War Box is still connecting. New changes stay on this device until sync finishes. Retry sync if this warning stays up.";
+  return { show: true, tone: "warn", text, retry: true, exportBackup: true, immediate: error || s.online === false };
+}
+
+export function signOutConfirmMessage(unsynced) {
+  if (unsynced) return "Some changes are still only on this device and can be lost. Export a backup first if you need them. Sign out anyway?";
+  return "Some changes are still saving on this device. Sign out anyway? Those changes can be lost.";
+}
+
+export const SYNC_BANNER_DELAY_MS = 1200;
+
+export function syncBannerShouldShow(model, shownForMs, delayMs) {
+  if (!model || !model.show) return false;
+  if (model.immediate) return true;
+  return (Number(shownForMs) || 0) >= (delayMs == null ? SYNC_BANNER_DELAY_MS : delayMs);
+}
+
+export function firestoreClientStalled(message) {
+  return /INTERNAL ASSERTION FAILED|FIRESTORE .*UNEXPECTED STATE/i.test(String(message || ""));
 }
 
 // Spreadsheet apps run a cell that starts with these. A leading apostrophe forces text.
@@ -2274,7 +2363,7 @@ const GearLogic = {
   refreshAuthClaims, loanSharePlan, orphanLoansFromLends, serverRow, loanNeedsItem, storagePrivacyVerdict, cloudWriteDelay, serviceWorkerAllowed, saleRestricted, importRestricted, importSkipsLookup,
   countedValue, csvExportField, csvCell, publicWeightNote, lookupAnswerRestricted, localDay,
   gunMarketUrl, stripGunMarketSources, stripGunMarketText, pickModelAnswer, settleLookup, settleDeal, keepManualPrice, stampManualPrices, userEnteredPrice, lookupPlan, saveNeedsLookup, saveShouldLookup, bulkLookupIds, singleLookupIds, applyMarketPrices,
-  keepSignedIn, firestoreMemoryOnly, SIGN_OUT_WAIT_MS, settleOrTimeout, signOutConfirmNeeded, armorySubject, armoryLookupBlocked, photoIdBlocked,
+  keepSignedIn, firestoreMemoryOnly, SIGN_OUT_WAIT_MS, settleOrTimeout, signOutConfirmNeeded, SIGN_OUT_PUSH_MS, SIGN_OUT_CLEAR_MS, CLOUD_COMMIT_MS, CLOUD_RETRY_MS, CLOUD_RETRY_MAX_MS, CLOUD_READY_WAIT_MS, cloudReadyNeed, cloudIsReady, rowSyncKey, unsyncedCloudRows, kitsUnsynced, hasUnsyncedCloudChanges, cloudRetryDelay, shouldRetryCloudPush, remoteMarksPushed, syncBannerModel, signOutConfirmMessage, SYNC_BANNER_DELAY_MS, syncBannerShouldShow, firestoreClientStalled, armorySubject, armoryLookupBlocked, photoIdBlocked,
   LEGACY_STORAGE_CATEGORY, STORAGE_CATEGORY, MAGAZINES_CATEGORY, LEGACY_MAGAZINES_CATEGORY, BELTS_CATEGORY, LEGACY_BELTS_CATEGORY, ARMOR_CATEGORY, GEAR_CATEGORIES, CATEGORY_HINTS,
   migrateCategoryName, migrateRecordCategories, explicitCategoryChoice, magShelfPending, answerMagShelf, beltRigPending, answerBeltRig,
   magazinesBeltPending, answerMagazinesBelt, magazineCategory, clearMagazineAutoPrices, slotAllowsCategory, starterSlotScore,

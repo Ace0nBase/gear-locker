@@ -49,14 +49,14 @@ test("published files do not contain a personal name or a retired product name",
   assert.deepEqual(emails.filter(e => !allowed.has(e.toLowerCase())), []);
 });
 
-test("sign-out clears this device, the app is version 60, and the service worker cache is version 60", () => {
+test("sign-out clears this device, the app is version 61, and the service worker cache is version 61", () => {
   assert.match(appJs, /GearLogic\.clearUserLocal/);
   assert.match(appJs, /pinLengthOk/);
   assert.match(appJs, /shareItemFields/);
   assert.match(appJs, /notes:""/);
-  assert.match(sw, /war-box-v60/);
+  assert.match(sw, /war-box-v61/);
   assert.match(sw, /skip-waiting/);
-  assert.match(read("js/cloud.js"), /APP_VERSION="60"/);
+  assert.match(read("js/cloud.js"), /APP_VERSION="61"/);
   assert.match(read("js/cloud.js"), /function markLookupError/);
   assert.match(read("js/core.js"), /i\.lookupError&&!lookingUp\.has\(i\.id\)/);
   assert.match(read("js/cloud.js"), /textContent="v"\+APP_VERSION/);
@@ -212,6 +212,15 @@ test("local test mode blocks the Google popup script and the page does not allow
   assert.match(read("js/cloud.js"), /clearPersistence/);
   assert.match(read("js/cloud.js"), /waitForPendingWrites/);
   assert.match(read("js/cloud.js"), /beginSignOut/);
+  assert.match(read("js/cloud.js"), /includeMetadataChanges:true/);
+  assert.match(read("js/cloud.js"), /SIGN_OUT_CLEAR_MS/);
+  assert.match(read("js/cloud.js"), /SIGN_OUT_PUSH_MS/);
+  assert.match(read("js/cloud.js"), /scheduleCloudRetry/);
+  assert.match(read("js/cloud.js"), /enableNetwork/);
+  assert.match(read("index.html"), /id="syncBanner"/);
+  assert.match(read("index.html"), /Retry sync/);
+  assert.match(read("js/logic.js"), /syncBannerModel/);
+  assert.match(JSON.parse(read("package.json")).scripts.test, /test\/sync\.test\.js/);
   assert.match(read("js/security.js"), /beginSignOut/);
   assert.match(read("js/security.js"), /Photo ID sends the photo to the AI lookup service/);
   assert.match(read("js/security.js"), /skipped entirely/);

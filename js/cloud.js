@@ -9,8 +9,123 @@ function mergeCloudRows(local,remote){var m=new Map();(local||[]).forEach(i=>{if
 var arrOf=c=>c==="items"?all:db[c];
 function setArr(c,a){if(c==="items")all=a;else db[c]=a}
 function userRef(){return fsdb.collection("users").doc(cloudUser.uid)}
-function setSync(state,txt){if(accountDeleteError){state="off";txt=accountDeleteError}const d=$("syncDot");if(!d)return;d.className="sync "+state;d.title=txt||"";}
-function pushCloudSoon(){if(accountDeleting||!cloudUser||!fsdb)return Promise.resolve();clearTimeout(pushTimer);var delay=GearLogic.cloudWriteDelay(typeof navigator!=="undefined"?navigator.onLine:true);if(delay===0)return pushCloud();pushTimer=setTimeout(pushCloud,delay);return Promise.resolve()}
+var cloudSnapMeta={},cloudSyncError="",cloudRetryTimer=null,cloudRetryAttempt=0,cloudReadyWaited=false,cloudReadyWaitTimer=null,cloudWatching=false,cloudListenRetry=null,cloudBannerTimer=null,cloudBannerSince=0,cloudStallReload=false;
+function cloudCollections(){const out={items:all};COLS.forEach(c=>{out[c]=db[c]||[]});return out}
+function kitsMetaReady(){return cloudReady.has("meta")}
+function cloudHasLocalRows(){return CLOUD_COLS.some(c=>(arrOf(c)||[]).some(r=>r&&r.id))||Object.keys(kits||{}).length>0}
+function cloudPendingWrites(){return Object.keys(cloudSnapMeta).some(k=>cloudSnapMeta[k]&&cloudSnapMeta[k].pending)}
+function cloudFromCache(){const keys=Object.keys(cloudSnapMeta);return keys.length>0&&keys.some(k=>cloudSnapMeta[k]&&cloudSnapMeta[k].fromCache)}
+function cloudUnsyncedNow(){return GearLogic.hasUnsyncedCloudChanges(cloudCollections(),pushed,kits,kitsPushed,kitsMetaReady())}
+function cloudSyncState(){
+  return {
+    signedIn:!!cloudUser,
+    accountDeleting:!!accountDeleting,
+    signingOut:!!signingOut,
+    ready:GearLogic.cloudIsReady(cloudReady.size,CLOUD_COLS.length),
+    unsynced:cloudUnsyncedNow(),
+    pendingWrites:cloudPendingWrites(),
+    syncError:!!cloudSyncError,
+    fromCache:cloudFromCache(),
+    online:typeof navigator==="undefined"||navigator.onLine!==false,
+    hasLocalRows:cloudHasLocalRows(),
+    readyWaited:!!cloudReadyWaited
+  };
+}
+function refreshSyncBanner(){
+  const banner=$("syncBanner");
+  if(!banner)return;
+  const model=GearLogic.syncBannerModel(cloudSyncState());
+  if($("syncBannerMsg")&&model.text)$("syncBannerMsg").textContent=model.text;
+  if(!model.show){clearTimeout(cloudBannerTimer);cloudBannerTimer=null;cloudBannerSince=0;banner.hidden=true;return}
+  if(!cloudBannerSince)cloudBannerSince=Date.now();
+  const show=GearLogic.syncBannerShouldShow(model,Date.now()-cloudBannerSince);
+  banner.hidden=!show;
+  if(!show&&!cloudBannerTimer)cloudBannerTimer=setTimeout(()=>{cloudBannerTimer=null;refreshSyncBanner()},GearLogic.SYNC_BANNER_DELAY_MS);
+}
+function stashUnsyncedReload(){
+  if(!cloudUser)return;
+  try{
+    const collections=cloudCollections();
+    sessionStorage.setItem("gearLocker.unsyncedReload",JSON.stringify({uid:cloudUser.uid,collections:collections,kits:kits,at:Date.now()}));
+  }catch(e){}
+}
+function restoreUnsyncedReload(){
+  if(!cloudUser)return;
+  try{
+    const raw=sessionStorage.getItem("gearLocker.unsyncedReload");
+    if(!raw)return;
+    sessionStorage.removeItem("gearLocker.unsyncedReload");
+    const saved=JSON.parse(raw);
+    if(!saved||saved.uid!==cloudUser.uid)return;
+    const collections=saved.collections||{};
+    if(Array.isArray(collections.items))all=merge(all,collections.items);
+    COLS.forEach(c=>{if(Array.isArray(collections[c]))db[c]=merge(db[c],collections[c])});
+    if(saved.kits&&typeof saved.kits==="object")kits=mergeKits(kits,saved.kits);
+    render();
+  }catch(e){}
+}
+function noteFirestoreStall(msg){
+  if(!GearLogic.firestoreClientStalled(msg))return;
+  cloudSyncError="Sync stalled. Retry sync to reconnect, or export a backup before clearing site data.";
+  refreshCloudStatus();
+  scheduleCloudRetry();
+}
+async function retryCloudSync(reloadIfStuck){
+  if(!cloudUser||!fsdb||signingOut||accountDeleting)return;
+  const stalled=!!cloudSyncError;
+  cloudSyncError="";
+  if(typeof fsdb.enableNetwork==="function")try{await fsdb.enableNetwork()}catch(e){}
+  if(stalled||reloadIfStuck)try{subscribeCloud()}catch(e){}
+  try{await flushCloudWrites()}catch(e){}
+  refreshCloudStatus();
+  if(!reloadIfStuck)return;
+  await new Promise(r=>setTimeout(r,GearLogic.SIGN_OUT_PUSH_MS));
+  if(!cloudUser||signingOut)return;
+  const st=cloudSyncState();
+  if(st.online&&(st.unsynced||st.pendingWrites||st.syncError)){
+    if(cloudStallReload)return;
+    cloudStallReload=true;
+    stashUnsyncedReload();
+    location.reload();
+  }
+}
+function setSync(state,txt){if(accountDeleteError){state="off";txt=accountDeleteError}const d=$("syncDot");if(d){d.className="sync "+state;d.title=txt||"";}refreshSyncBanner();}
+function refreshCloudStatus(){
+  if(accountDeleteError){setSync("off",accountDeleteError);return}
+  if(cloudSyncError){setSync("off",cloudSyncError);return}
+  const st=cloudSyncState();
+  if(!st.ready){setSync("","Connecting…");return}
+  if(st.unsynced||st.pendingWrites){setSync(st.online?"":"off",st.online?"Saving changes…":"Offline – changes will sync");return}
+  if(st.fromCache){setSync("",st.online?"Checking the locker…":"Offline – changes will sync");return}
+  setSync("on","Synced");
+}
+function scheduleCloudRetry(){
+  if(cloudRetryTimer||accountDeleting||signingOut||!cloudUser||!fsdb)return;
+  if(!GearLogic.shouldRetryCloudPush(cloudSyncState())&&GearLogic.cloudIsReady(cloudReady.size,CLOUD_COLS.length))return;
+  const delay=GearLogic.cloudRetryDelay(cloudRetryAttempt++);
+  cloudRetryTimer=setTimeout(()=>{cloudRetryTimer=null;flushCloudWrites().catch(()=>{});if(GearLogic.shouldRetryCloudPush(cloudSyncState()))scheduleCloudRetry()},delay);
+}
+function clearCloudRetry(){clearTimeout(cloudRetryTimer);cloudRetryTimer=null;cloudRetryAttempt=0}
+function watchCloudRecovery(){
+  if(cloudWatching||typeof window==="undefined")return;
+  cloudWatching=true;
+  const recover=()=>{
+    if(!cloudUser||!fsdb||accountDeleting||signingOut)return;
+    retryCloudSync(false);
+  };
+  window.addEventListener("online",recover);
+  window.addEventListener("offline",()=>refreshCloudStatus());
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)recover()});
+  window.addEventListener("focus",recover);
+  window.addEventListener("error",e=>noteFirestoreStall(e&& (e.message||e.error&&e.error.message)));
+  window.addEventListener("unhandledrejection",e=>noteFirestoreStall(e&&e.reason&& (e.reason.message||e.reason)));
+}
+function armCloudReadyWait(){
+  clearTimeout(cloudReadyWaitTimer);
+  cloudReadyWaited=false;
+  cloudReadyWaitTimer=setTimeout(()=>{cloudReadyWaited=true;refreshCloudStatus();if(!GearLogic.cloudIsReady(cloudReady.size,CLOUD_COLS.length))scheduleCloudRetry()},GearLogic.CLOUD_READY_WAIT_MS);
+}
+function pushCloudSoon(){if(accountDeleting||signingOut||!cloudUser||!fsdb)return Promise.resolve();clearTimeout(pushTimer);refreshSyncBanner();var delay=GearLogic.cloudWriteDelay(typeof navigator!=="undefined"?navigator.onLine:true);if(delay===0)return pushCloud();pushTimer=setTimeout(pushCloud,delay);return Promise.resolve()}
 function offlineNow(){return typeof navigator!=="undefined"&&navigator.onLine===false}
 function seenLocal(pairs){
   var unsubs=[];
@@ -31,28 +146,33 @@ function seenLocal(pairs){
 }
 function commitDurable(commit,pairs){if(!offlineNow())return commit;var watch=seenLocal(pairs);return Promise.race([commit,watch.promise]).finally(()=>watch.cancel())}
 async function pushCloudBody(idList){
-  if(accountDeleting||!cloudUser||cloudReady.size<CLOUD_COLS.length+1)return;
+  if(accountDeleting||signingOut||!cloudUser)return;
+  if(!GearLogic.cloudIsReady(cloudReady.size,CLOUD_COLS.length)){refreshCloudStatus();scheduleCloudRetry();return}
   const only=idList&&idList.length?new Set(idList):null;
   const ops=[];
   CLOUD_COLS.forEach(c=>arrOf(c).forEach(r=>{if(only&&!only.has(r.id))return;const k=c+"/"+r.id;if(r.id&&pushed[k]!==r.updatedAt){ops.push([c,r]);pushed[k]=r.updatedAt}}));
   const kj=JSON.stringify(kits);const kitsChanged=kj!==kitsPushed;
-  if(!ops.length&&!kitsChanged)return;
+  if(!ops.length&&!kitsChanged){cloudSyncError="";clearCloudRetry();refreshCloudStatus();return}
   var reported=false;
-  var reportFail=e=>{if(reported)return;reported=true;ops.forEach(([c,r])=>delete pushed[c+"/"+r.id]);if(kitsChanged)kitsPushed="";setSync("off","Couldn't sync: "+(e.code||e.message))};
+  var reportFail=e=>{if(reported)return;reported=true;ops.forEach(([c,r])=>delete pushed[c+"/"+r.id]);if(kitsChanged)kitsPushed="";cloudSyncError="Couldn't sync: "+((e&& (e.code||e.message))||"try again");setSync("off",cloudSyncError);scheduleCloudRetry()};
   try{
     for(let i=0;i<ops.length;i+=400){
       const slice=ops.slice(i,i+400);const b=fsdb.batch();const pairs=[];
       slice.forEach(([c,r])=>{const row=stampRow(r);b.set(userRef().collection(c).doc(r.id),row);pairs.push([c,r.id,row.writeId])});
       const commit=b.commit();commit.catch(reportFail);
-      await commitDurable(commit,pairs);
+      const finished=await GearLogic.settleOrTimeout(commitDurable(commit,pairs),GearLogic.CLOUD_COMMIT_MS);
+      if(!finished){reportFail({message:"timed out"});return}
     }
     if(kitsChanged){
       var wid=GearLogic.newWriteId();inflightWrites.__kits={writeId:wid,snapshot:kj};kitsPushed=kj;
       var commit=userRef().collection("meta").doc("kits").set({kits:clean(kits),updatedAt:now(),writeId:wid,serverUpdatedAt:firebase.firestore.FieldValue.serverTimestamp()});
       commit.catch(reportFail);
-      await commitDurable(commit,[["meta","kits",wid]]);
+      const kitsFinished=await GearLogic.settleOrTimeout(commitDurable(commit,[["meta","kits",wid]]),GearLogic.CLOUD_COMMIT_MS);
+      if(!kitsFinished){reportFail({message:"timed out"});return}
     }
-    if(!offlineNow())setSync("on","Synced");
+    cloudSyncError="";
+    clearCloudRetry();
+    refreshCloudStatus();
   }catch(e){reportFail(e)}
 }
 var pushTail=Promise.resolve();
@@ -73,33 +193,56 @@ function onCloudChange(){
   if(dir)writeFile().catch(()=>{});
   if(editing){const fresh=all.find(i=>i.id===editing.id);if(fresh){editing=fresh;showPrice(fresh)}}
   if(typeof showDealBanner==="function")showDealBanner();
+  refreshCloudStatus();
+}
+function noteSnapMeta(key,meta){cloudSnapMeta[key]={fromCache:!!(meta&&meta.fromCache),pending:!!(meta&&meta.hasPendingWrites)}}
+function onCloudListenError(e){
+  cloudSyncError="Sync error: "+((e&&(e.code||e.message))||"listener failed");
+  setSync("off",cloudSyncError);
+  scheduleCloudRetry();
+  if(cloudListenRetry||!cloudUser)return;
+  cloudListenRetry=setTimeout(()=>{cloudListenRetry=null;if(cloudUser&&fsdb&&!signingOut&&!accountDeleting)subscribeCloud()},GearLogic.cloudRetryDelay(cloudRetryAttempt));
 }
 function subscribeCloud(){
   window.__warboxCloudSeen=false;
-  cloudUnsubs.forEach(u=>u());cloudUnsubs=[];cloudReady=new Set();
+  cloudUnsubs.forEach(u=>u());cloudUnsubs=[];cloudReady=new Set();cloudSnapMeta={};cloudSyncError="";
+  kitsPushed=JSON.stringify(kits||{});
+  armCloudReadyWait();
+  watchCloudRecovery();
+  const listen={includeMetadataChanges:true};
   CLOUD_COLS.forEach(c=>{
-    cloudUnsubs.push(userRef().collection(c).onSnapshot(snap=>{
+    cloudUnsubs.push(userRef().collection(c).onSnapshot(listen,snap=>{
       const recs=snap.docs.map(d=>adoptServerStamp(d.data())).filter(r=>r&&r.id);
-      recs.forEach(r=>{pushed[c+"/"+r.id]=r.updatedAt;if(inflightWrites[r.id]&&inflightWrites[r.id].writeId===r.writeId)delete inflightWrites[r.id]});
+      recs.forEach(r=>{if(inflightWrites[r.id]&&inflightWrites[r.id].writeId===r.writeId)delete inflightWrites[r.id]});
       const before=JSON.stringify(arrOf(c));setArr(c,mergeCloudRows(arrOf(c),recs));
+      recs.forEach(r=>{
+        const local=(arrOf(c)||[]).find(x=>x&&x.id===r.id);
+        if(GearLogic.remoteMarksPushed(local&&local.updatedAt,r.updatedAt))pushed[c+"/"+r.id]=r.updatedAt;
+      });
       const migrated=typeof applyCategoryMigration==="function"&&applyCategoryMigration();
       const first=!cloudReady.has(c);cloudReady.add(c);
+      noteSnapMeta(c,snap.metadata);
       if(JSON.stringify(arrOf(c))!==before)onCloudChange();
       if(migrated)pushCloudSoon();
       if(first)maybeFirstPush();
-      setSync(snap.metadata.fromCache?"":"on",snap.metadata.fromCache?"Offline – changes will sync":"Synced");
-    },e=>setSync("off","Sync error: "+(e.code||e.message))));
+      if(!snap.metadata.fromCache&&cloudUnsyncedNow())pushCloudSoon();
+      refreshCloudStatus();
+    },onCloudListenError));
   });
-  cloudUnsubs.push(userRef().collection("meta").doc("kits").onSnapshot(d=>{
+  cloudUnsubs.push(userRef().collection("meta").doc("kits").onSnapshot(listen,d=>{
     const data=d.exists?d.data():{};const k=data.kits||{};const flight=inflightWrites.__kits||null;const localPending=!!(flight&&JSON.stringify(kits)!==flight.snapshot);
     const merged=GearLogic.mergeKitsByServerTime(kits,k,{localStamp:kitsServerAt,remoteStamp:data.serverUpdatedAt,localPending:localPending,inflightWriteId:flight?flight.writeId:"",remoteWriteId:data.writeId||""});
-    kitsPushed=JSON.stringify(k);if(merged.serverUpdatedAt)kitsServerAt=merged.serverUpdatedAt;if(flight&&data.writeId===flight.writeId&&!localPending)delete inflightWrites.__kits;
+    if(merged.serverUpdatedAt)kitsServerAt=merged.serverUpdatedAt;if(flight&&data.writeId===flight.writeId&&!localPending)delete inflightWrites.__kits;
     const before=JSON.stringify(kits);kits=merged.kits||{};
+    if(JSON.stringify(kits)===JSON.stringify(k))kitsPushed=JSON.stringify(k);
     const first=!cloudReady.has("meta");cloudReady.add("meta");
+    noteSnapMeta("meta",d.metadata);
     if(JSON.stringify(kits)!==before)onCloudChange();
     if(first)maybeFirstPush();
-  },e=>setSync("off","Sync error: "+(e.code||e.message))));
-  cloudUnsubs.push(userRef().collection("meta").doc("categoryAnswers").onSnapshot(d=>{
+    if(d.metadata&&!d.metadata.fromCache&&cloudUnsyncedNow())pushCloudSoon();
+    refreshCloudStatus();
+  },onCloudListenError));
+  cloudUnsubs.push(userRef().collection("meta").doc("categoryAnswers").onSnapshot(listen,d=>{
     const remote=(d.exists&&d.data()&&d.data().answers)||{};
     const merged=GearLogic.mergeCategoryAnswers(categoryAnswers,remote);
     const same=JSON.stringify(merged)===JSON.stringify(categoryAnswers);
@@ -112,13 +255,13 @@ function subscribeCloud(){
       if(migrated&&typeof persist==="function")persist();
     }
     if(JSON.stringify(categoryAnswers)!==JSON.stringify(remote)&&typeof pushCategoryAnswers==="function")pushCategoryAnswers();
-  },e=>setSync("off","Sync error: "+(e.code||e.message))));
+  },onCloudListenError));
 }
 function pushCategoryAnswers(){
   if(!cloudUser||!fsdb||!categoryAnswers||!Object.keys(categoryAnswers).length)return;
   userRef().collection("meta").doc("categoryAnswers").set({answers:categoryAnswers,updatedAt:now()},{merge:true}).catch(()=>{});
 }
-function maybeFirstPush(){if(cloudReady.size===CLOUD_COLS.length+1){window.__warboxCloudSeen=true;if(typeof window.__warboxResumeRollback==="function")window.__warboxResumeRollback();pushCloud();if(firstLoad){firstLoad=false;render();if(window.LOOKUP_URL)setTimeout(()=>{const q=live().filter(i=>i.marketCheck==="requested"&&!GearLogic.importSkipsLookup(i)).map(i=>i.id);if(q.length)runLookups(q,true)},800)}}}
+function maybeFirstPush(){if(GearLogic.cloudIsReady(cloudReady.size,CLOUD_COLS.length)){window.__warboxCloudSeen=true;clearTimeout(cloudReadyWaitTimer);cloudReadyWaited=false;if(typeof window.__warboxResumeRollback==="function")window.__warboxResumeRollback();pushCloud();refreshCloudStatus();if(firstLoad){firstLoad=false;render();if(window.LOOKUP_URL)setTimeout(()=>{const q=live().filter(i=>i.marketCheck==="requested"&&!GearLogic.importSkipsLookup(i)).map(i=>i.id);if(q.length)runLookups(q,true)},800)}}}
 function gateErr(t){$("gErr").textContent=t||""}
 var AUTH_MSG={"auth/invalid-credential":"Email or password is wrong.","auth/wrong-password":"Email or password is wrong.","auth/user-not-found":"No account with that email.","auth/email-already-in-use":"That email already has an account. Sign in instead.","auth/weak-password":"Use at least 12 characters.","auth/invalid-email":"That email doesn't look right.","auth/too-many-requests":"Too many tries. Wait a few minutes.","auth/network-request-failed":"No connection. Check your signal and try again.","auth/operation-not-allowed":"New accounts are turned off.","auth/admin-restricted-operation":"New accounts are turned off."};
 var authMsg=e=>AUTH_MSG[e?.code]||"Something went wrong. Try again.";
@@ -157,32 +300,42 @@ async function openFirestore(clearDisk){
   const memory=GearLogic.firestoreMemoryOnly(GearLogic.keepSignedIn(localStorage));
   let db=fsdb||firebase.firestore();
   if(clearDisk||memory){
-    try{await db.terminate()}catch{}
-    try{await db.clearPersistence()}catch{}
+    try{await GearLogic.settleOrTimeout(db.terminate(),GearLogic.SIGN_OUT_CLEAR_MS)}catch{}
+    try{await GearLogic.settleOrTimeout(db.clearPersistence(),GearLogic.SIGN_OUT_CLEAR_MS)}catch{}
     db=firebase.firestore();
     useLocalFirestore(db);
   }
-  if(!memory){try{const p=db.enablePersistence({synchronizeTabs:true});if(p&&p.catch)p.catch(()=>{})}catch{}}
+  if(!memory){try{await GearLogic.settleOrTimeout(Promise.resolve(db.enablePersistence({synchronizeTabs:true})),GearLogic.CLOUD_READY_WAIT_MS)}catch{}}
   fsdbMemory=memory;
   return db;
 }
-var signingOut=false;
+var signingOut=false,signOutBusy=false;
+async function clearFirestoreDisk(){
+  const work=(async()=>{try{await firebase.firestore().terminate()}catch{}try{await firebase.firestore().clearPersistence()}catch{}})();
+  await GearLogic.settleOrTimeout(work,GearLogic.SIGN_OUT_CLEAR_MS);
+}
 async function beginSignOut(forced){
-  if(signingOut)return;
-  if(!forced){
-    try{await pushCloud()}catch{}
-    var settled=true;
-    if(fsdb&&typeof fsdb.waitForPendingWrites==="function")settled=await GearLogic.settleOrTimeout(fsdb.waitForPendingWrites(),GearLogic.SIGN_OUT_WAIT_MS);
-    if(GearLogic.signOutConfirmNeeded(settled)&&!confirm("Some changes are still saving on this device. Sign out anyway? Those changes can be lost."))return;
-  }
-  signingOut=true;
-  if(tombUnsub){try{tombUnsub()}catch(e){}tombUnsub=null}
-  try{if(typeof window.__warboxDiscardImport==="function")window.__warboxDiscardImport()}catch{}
-  cloudUnsubs.forEach(x=>x());cloudUnsubs=[];all=[];kits={};db=emptyDb();
-  try{GearLogic.clearUserLocal(localStorage)}catch{}
-  try{render()}catch{}
-  try{await firebase.auth().signOut()}catch{}
-  try{await firebase.firestore().terminate();await firebase.firestore().clearPersistence()}catch{}
+  if(signingOut||signOutBusy)return;
+  signOutBusy=true;
+  try{
+    if(!forced){
+      try{await GearLogic.settleOrTimeout(pushCloud(),GearLogic.SIGN_OUT_PUSH_MS)}catch{}
+      var settled=true;
+      if(fsdb&&typeof fsdb.waitForPendingWrites==="function")settled=await GearLogic.settleOrTimeout(fsdb.waitForPendingWrites(),GearLogic.SIGN_OUT_WAIT_MS);
+      const unsynced=cloudUnsyncedNow()||cloudPendingWrites();
+      if(GearLogic.signOutConfirmNeeded(settled,unsynced)&&!confirm(GearLogic.signOutConfirmMessage(unsynced||!settled))){signOutBusy=false;return}
+    }
+    signingOut=true;
+    clearCloudRetry();
+    if(tombUnsub){try{tombUnsub()}catch(e){}tombUnsub=null}
+    try{if(typeof window.__warboxDiscardImport==="function")window.__warboxDiscardImport()}catch{}
+    cloudUnsubs.forEach(x=>x());cloudUnsubs=[];all=[];kits={};db=emptyDb();
+    try{GearLogic.clearUserLocal(localStorage)}catch{}
+    try{sessionStorage.removeItem("gearLocker.unsyncedReload")}catch{}
+    try{render()}catch{}
+    try{await GearLogic.settleOrTimeout(firebase.auth().signOut(),GearLogic.SIGN_OUT_WAIT_MS)}catch{}
+    await clearFirestoreDisk();
+  }catch{}
   location.reload();
 }
 function watchTombstone(){
@@ -297,8 +450,8 @@ async function deleteMyAccount(password,signal){
   if(!res.ok){const msg=deletedBody.error||signInMsg;showDeleteFailure(msg);throw new Error(msg)}
   try{sessionStorage.setItem("gearLocker.accountDeleted",GearLogic.ACCOUNT_DELETED_NOTE)}catch(e){}
   try{GearLogic.clearUserLocal(localStorage)}catch(e){}
-  try{await firebase.auth().signOut()}catch(e){}
-  try{await firebase.firestore().terminate();await firebase.firestore().clearPersistence()}catch(e){}
+  try{await GearLogic.settleOrTimeout(firebase.auth().signOut(),GearLogic.SIGN_OUT_WAIT_MS)}catch(e){}
+  await clearFirestoreDisk();
   location.reload();
 }
 async function startCloud(){
@@ -320,7 +473,7 @@ async function startCloud(){
       var gate=GearLogic.deletedAccountGate(accountDeletedOnLoad,shownDeletedNote);
       shownDeletedNote=gate.shown;
       if(gate.clearStored){accountDeletedOnLoad="";try{sessionStorage.removeItem("gearLocker.accountDeleted")}catch(e){}}
-      $("gate").hidden=false;$("acct").hidden=true;$("gateFields").hidden=false;$("gateMsg").textContent=gate.text;refreshVerify();syncKeepNote();
+      $("gate").hidden=false;$("acct").hidden=true;$("gateFields").hidden=false;$("gateMsg").textContent=gate.text;refreshVerify();syncKeepNote();refreshSyncBanner();
       return;
     }
     const switched=localStorage.getItem("gearLocker.uid")&&localStorage.getItem("gearLocker.uid")!==u.uid;
@@ -329,6 +482,7 @@ async function startCloud(){
     cloudUser=u;$("gate").hidden=true;$("acct").hidden=false;$("acctTxt").textContent=u.email;refreshVerify();syncKeepNote();setSync("","Connecting…");
     pushed={};firstLoad=true;
     await boot();
+    restoreUnsyncedReload();
     var tombSnap=null;
     try{tombSnap=await fsdb.collection("deletedUsers").doc(u.uid).get()}catch(e){}
     if(tombSnap&&tombSnap.exists){
@@ -347,6 +501,9 @@ async function startCloud(){
   $("gNew").onclick=async()=>{gateErr("");if(!$("gateForm").reportValidity())return;if(!GearLogic.newPasswordOk($("gPass").value)){gateErr("Use at least 12 characters.");return}$("gNew").disabled=true;await applyKeep();try{await auth.createUserWithEmailAndPassword($("gEmail").value.trim(),$("gPass").value);try{await auth.currentUser.sendEmailVerification({url:verifyContinueUrl(),handleCodeInApp:false})}catch(e){}}catch(err){gateErr(authMsg(err))}finally{$("gNew").disabled=false}};
   $("gReset").onclick=async()=>{const em=$("gEmail").value.trim();if(!em){gateErr("Type your email first.");return}try{await auth.sendPasswordResetEmail(em);gateErr("");$("gateMsg").textContent="Check your email for a reset link."}catch(err){gateErr(authMsg(err))}};
   $("signOut").onclick=()=>{beginSignOut()};
+  if($("syncRetry"))$("syncRetry").onclick=()=>{retryCloudSync(true)};
+  if($("syncExport"))$("syncExport").onclick=()=>{if($("csvBtn"))$("csvBtn").click()};
+  watchCloudRecovery();
   $("verifySend").onclick=async()=>{try{await firebase.auth().currentUser.sendEmailVerification({url:verifyContinueUrl(),handleCodeInApp:false});toast("Confirmation email sent. Check your inbox.")}catch(e){toast(e.message||"Couldn't send the email")}};
   $("verifyDone").onclick=async()=>{try{var u=await confirmEmailNow();if(u&&u.emailVerified)toast("Email confirmed.");else toast("Not confirmed yet. Open the link in the email, then tap this again.",5000)}catch(e){toast("Couldn't check. Try again.")}};
   if($("qaVerify"))$("qaVerify").onclick=async()=>{if(!window.GEAR_QA)return;var u=firebase.auth().currentUser;if(!u){toast("Sign in on this test page first");return}try{var r=await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:update",{method:"POST",headers:{Authorization:"Bearer owner","Content-Type":"application/json"},body:JSON.stringify({localId:u.uid,emailVerified:true})});if(!r.ok)throw new Error("emulator");u=await confirmEmailNow();toast(u&&u.emailVerified?"Marked confirmed in the local emulator":"Couldn't mark it confirmed. Is npm run qa still running?")}catch(e){toast("Couldn't mark it confirmed. Is npm run qa still running?")}};
@@ -389,7 +546,7 @@ async function qaStorageCheckRun(){
   else toast("Storage check failed. Another account or a signed-out check was not blocked ("+otherCode+" / "+signedOutCode+").",6000);
 }
 }
-var APP_VERSION="60";try{document.getElementById("ver").textContent="v"+APP_VERSION}catch{}
+var APP_VERSION="61";try{document.getElementById("ver").textContent="v"+APP_VERSION}catch{}
 var swReloadPending=false;
 function showUpdateToast(){
   const el=$("toast");if(!el)return;
