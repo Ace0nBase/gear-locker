@@ -71,7 +71,9 @@ async function syncFromDisk(){
 }
 async function persist(){
   mirror();
+  if(typeof stashPendingCloud==="function")stashPendingCloud();
   try{await pushCloudSoon()}catch{}
+  if(typeof refreshSyncBanner==="function")refreshSyncBanner();
   if(!dir){$("status").textContent=cloudUser?"":"Saved on this device only.";return}
   try{await writeFile();mirror();$("status").textContent=`Saved to ${dir.name}\\${FILE} · ${new Date().toLocaleTimeString()}`}
   catch{$("status").textContent="Couldn't write to the save folder. Choose folder again to reconnect.";showConnect(true)}

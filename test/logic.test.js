@@ -335,6 +335,7 @@ test("keep-signed-in off uses a memory cache and sign-out confirms only when a s
   assert.equal(SIGN_OUT_WAIT_MS, 1500);
   assert.equal(signOutConfirmNeeded(true), false);
   assert.equal(signOutConfirmNeeded(false), true);
+  assert.equal(signOutConfirmNeeded(true, true), true);
   assert.equal(await settleOrTimeout(Promise.resolve("saved"), 50), true);
   assert.equal(await settleOrTimeout(new Promise(() => {}), 30), false);
   assert.equal(await settleOrTimeout(Promise.reject(new Error("failed")), 50), false);
